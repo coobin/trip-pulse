@@ -125,25 +125,22 @@ function flightNumbersOfItem(item) {
   return nums;
 }
 
-export async function queryFlightWatch(watch) {
+export async function searchFlightsRaw({ origin, destination, dep_date, back_date }) {
   const args = [
     'search-flight',
-    '--origin', watch.origin,
-    '--destination', watch.destination,
-    '--dep-date', watch.dep_date,
+    '--origin', origin,
+    '--destination', destination,
+    '--dep-date', dep_date,
     '--sort-type', '3',
   ];
-  if (watch.back_date) {
-    args.push('--back-date', watch.back_date);
+  if (back_date) {
+    args.push('--back-date', back_date);
   }
 
   const res = await callFlyai(args);
   const items = res?.data?.itemList || [];
   if (!items.length) {
-    return {
-      status: 'empty',
-      error_msg: res?.message || '暂无票源',
-    };
+    return { items: [], message: res?.message || '暂无票源' };
   }
 
   const parsed = items.map(item => {
@@ -161,18 +158,34 @@ export async function queryFlightWatch(watch) {
     };
   }).filter(x => x.price !== null);
 
+  parsed.sort((a, b) => a.price - b.price);
+  return { items: parsed, message: parsed.length ? '' : '返回票价无法解析（请检查 FLYAI_API_KEY）' };
+}
+
+export async function queryFlightWatch(watch) {
+  const { items: parsed, message } = await searchFlightsRaw({
+    origin: watch.origin,
+    destination: watch.destination,
+    dep_date: watch.dep_date,
+    back_date: watch.back_date,
+  });
+
   if (!parsed.length) {
-    return { status: 'empty', error_msg: '返回票价无法解析（请检查 FLYAI_API_KEY）' };
+    return { status: 'empty', error_msg: message || '暂无票源' };
   }
 
-  parsed.sort((a, b) => a.price - b.price);
-
-  // 如果用户指定了关注航班号（如 MF8334），优先盯该航班；同时把全场最低也存进 extra_info
+  // 如果用户指定了关注航班号（如 MF8334 或 MF8334+MF8333），优先盯匹配所有指定航班号的方案
   let chosen = parsed[0];
   let matchedByPreferred = false;
-  const pref = (watch.preferred_flight || '').trim().toUpperCase();
-  if (pref) {
-    const prefMatch = parsed.find(x => x.flightNos.some(no => no.includes(pref)));
+  const prefTokens = (watch.preferred_flight || '')
+    .trim()
+    .toUpperCase()
+    .split(/[,+\s/]+/)
+    .filter(Boolean);
+  if (prefTokens.length) {
+    const prefMatch = parsed.find(x =>
+      prefTokens.every(tok => x.flightNos.some(no => no.includes(tok)))
+    );
     if (prefMatch) {
       chosen = prefMatch;
       matchedByPreferred = true;

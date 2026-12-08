@@ -358,6 +358,8 @@ function closeModal(id) { $('#' + id).classList.add('hidden'); }
 function openFlightModal(item = null) {
   const form = $('#flightForm');
   form.reset();
+  $('#flightPreviewBox').classList.add('hidden');
+  $('#flightPreviewBox').innerHTML = '';
   $('#flightModalTitle').textContent = item ? '编辑机票监控' : '添加机票监控';
   form.id.value = item?.id || '';
   form.name.value = item?.name || '';
@@ -516,6 +518,71 @@ $('#btnAddHotel').addEventListener('click', () => openHotelModal());
 $('#btnOpenSettings').addEventListener('click', () => openSettingsModal());
 $('#filterType').addEventListener('change', () => { $('#filterWatch').value = ''; loadRecords(); });
 $('#filterWatch').addEventListener('change', () => loadRecords());
+
+$('#btnPreviewFlight').addEventListener('click', async () => {
+  const form = $('#flightForm');
+  const box = $('#flightPreviewBox');
+  const btn = $('#btnPreviewFlight');
+  const origin = form.origin.value.trim();
+  const destination = form.destination.value.trim();
+  const dep_date = form.dep_date.value;
+  const back_date = form.back_date.value;
+  if (!origin || !destination || !dep_date) {
+    showToast('请先填写出发城市、目的城市和去程日期');
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = '搜索中…';
+  box.classList.remove('hidden');
+  box.innerHTML = `<div class="muted" style="padding:8px;">正在实时查询飞猪航班…</div>`;
+  try {
+    const res = await api('/api/flights/preview', {
+      method: 'POST',
+      body: JSON.stringify({ origin, destination, dep_date, back_date }),
+    });
+    if (!res.items?.length) {
+      box.innerHTML = `<div class="muted" style="padding:8px;">${esc(res.message || '未查到可用航班，请检查城市名称或日期。')}</div>`;
+      return;
+    }
+    box.innerHTML = res.items.map((it, idx) => {
+      const flightTag = it.flightNos?.length ? it.flightNos.join('+') : '';
+      const seatsStr = it.seats !== null && it.seats !== undefined ? `余 ${it.seats} 张` : '';
+      const tagStr = (it.tags || []).slice(0, 3).join(' · ');
+      return `
+      <div class="preview-item" data-pick-idx="${idx}">
+        <div>
+          <strong>${esc(it.outbound || it.summary)}</strong>
+          ${it.inbound ? `<div class="muted">返：${esc(it.inbound)}</div>` : ''}
+          <div class="muted">${esc([flightTag, seatsStr, tagStr].filter(Boolean).join(' ｜ '))}</div>
+        </div>
+        <div class="num" style="color:var(--primary);white-space:nowrap;">¥${it.price}</div>
+      </div>
+    `;
+    }).join('');
+    box.querySelectorAll('.preview-item').forEach(el => {
+      el.addEventListener('click', () => {
+        const picked = res.items[Number(el.dataset.pickIdx)];
+        const uniqueNos = [...new Set(picked.flightNos || [])];
+        const flightStr = uniqueNos.join('+');
+        form.preferred_flight.value = flightStr;
+        if (!form.name.value.trim()) {
+          const arrow = back_date ? '↔' : '→';
+          form.name.value = `${origin} ${arrow} ${destination}${flightStr ? ` (${flightStr})` : ''}`;
+        }
+        if (picked.price) {
+          form.target_price.value = Math.max(100, Math.floor((picked.price * 0.9) / 10) * 10);
+        }
+        box.classList.add('hidden');
+        showToast(`已选中 ${flightStr || '该航班'}（¥${picked.price}），目标价默认设为 9 折`);
+      });
+    });
+  } catch (err) {
+    box.innerHTML = `<div class="muted" style="padding:8px;color:var(--danger)">搜索失败：${esc(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔍 搜索航班';
+  }
+});
 
 $('#btnPreviewHotel').addEventListener('click', async () => {
   const form = $('#hotelForm');

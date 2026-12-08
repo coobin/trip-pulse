@@ -41,7 +41,7 @@ import {
   nowShanghaiISO,
   DB_PATH,
 } from './db.js';
-import { ensureFlyaiConfig, searchHotelsRaw } from './flyai.js';
+import { ensureFlyaiConfig, searchFlightsRaw, searchHotelsRaw } from './flyai.js';
 import { sendBark } from './bark.js';
 import { runCheckAll, getMonitorState } from './monitor.js';
 
@@ -141,6 +141,24 @@ app.get('/api/alerts', (req, res) => {
 });
 
 // Flights CRUD
+app.post('/api/flights/preview', async (req, res) => {
+  const { origin, destination, dep_date, back_date } = req.body || {};
+  if (!origin || !destination || !dep_date) {
+    return res.status(400).json({ error: '请先填写出发城市、目的城市和去程日期' });
+  }
+  try {
+    const { items, message } = await searchFlightsRaw({
+      origin: String(origin).trim(),
+      destination: String(destination).trim(),
+      dep_date: String(dep_date).trim(),
+      back_date: back_date ? String(back_date).trim() : '',
+    });
+    res.json({ items: items.slice(0, 20), message });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/flights', (req, res) => {
   const { name, origin, destination, dep_date } = req.body || {};
   if (!name || !origin || !destination || !dep_date) {
