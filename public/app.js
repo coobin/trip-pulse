@@ -451,6 +451,7 @@ async function openSettingsModal() {
   form.bark_url.value = s.bark_url || '';
   form.bark_group.value = s.bark_group || 'TripPulse';
   form.bark_sound.value = s.bark_sound || 'bell';
+  form.serpapi_api_key.value = s.serpapi_api_key || '';
   form.cron_schedule.value = s.cron_schedule || '*/30 * * * *';
   form.alert_cooldown_hours.value = s.alert_cooldown_hours || '6';
   form.notify_on_new_low.checked = s.notify_on_new_low === 'true';
@@ -686,6 +687,56 @@ $('#btnPreviewBackFlight').addEventListener('click', () =>
   runFlightPreview({ mode: 'back', box: $('#flightBackPreviewBox'), btn: $('#btnPreviewBackFlight') })
 );
 
+$('#btnCompareGoogle').addEventListener('click', async () => {
+  const form = $('#flightForm');
+  const box = $('#flightPreviewBox');
+  const btn = $('#btnCompareGoogle');
+  const origin = form.origin.value.trim();
+  const destination = form.destination.value.trim();
+  const dep_date = form.dep_date.value;
+  const back_date = form.combo_mode.checked ? '' : form.back_date.value;
+  if (!origin || !destination || !dep_date) {
+    showToast('请先填写出发城市、目的城市和去程日期');
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = '比价中…';
+  box.classList.remove('hidden');
+  box.innerHTML = `<div class="muted" style="padding:8px;">正在查询 Google Flights 国际比价…</div>`;
+  try {
+    const res = await api('/api/flights/compare', {
+      method: 'POST',
+      body: JSON.stringify({ origin, destination, dep_date, back_date }),
+    });
+    if (!res.items?.length) {
+      box.innerHTML = `<div class="muted" style="padding:8px;">Google Flights 未查到该日期航班（${esc(res.depId)} → ${esc(res.arrId)}）。</div>`;
+      return;
+    }
+    const header = `<div class="muted" style="padding:4px 8px;display:flex;justify-content:space-between;align-items:center;">
+      <span>🌐 Google Flights（${esc(res.depId)} → ${esc(res.arrId)}，币种 CNY）</span>
+      ${res.searchUrl ? `<a href="${esc(res.searchUrl)}" target="_blank" rel="noopener">打开 Google Flights ↗</a>` : ''}
+    </div>`;
+    box.innerHTML = header + res.items.map(it => {
+      const flightTag = it.flightNos?.length ? it.flightNos.join('+') : '';
+      const segHtml = it.journeysDetail?.length ? renderFlightSegments(it.journeysDetail) : '';
+      return `
+        <div class="preview-item" style="cursor:default;">
+          <div style="flex:1;min-width:0;">
+            ${segHtml}
+            <div class="muted">${esc([flightTag, it.duration].filter(Boolean).join(' ｜ '))}</div>
+          </div>
+          <div class="num" style="color:var(--primary);white-space:nowrap;">¥${it.price}</div>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    box.innerHTML = `<div class="muted" style="padding:8px;color:var(--danger)">比价失败：${esc(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🌐 国际比价';
+  }
+});
+
 $('#btnPreviewHotel').addEventListener('click', async () => {
   const form = $('#hotelForm');
   const box = $('#hotelPreviewBox');
@@ -811,6 +862,7 @@ $('#settingsForm').addEventListener('submit', async e => {
         bark_url: f.bark_url.value,
         bark_group: f.bark_group.value,
         bark_sound: f.bark_sound.value,
+        serpapi_api_key: f.serpapi_api_key.value.trim(),
         cron_schedule: f.cron_schedule.value,
         alert_cooldown_hours: f.alert_cooldown_hours.value,
         notify_on_new_low: String(f.notify_on_new_low.checked),

@@ -42,6 +42,7 @@ import {
   DB_PATH,
 } from './db.js';
 import { ensureFlyaiConfig, searchFlightsRaw, searchHotelsRaw } from './flyai.js';
+import { searchGoogleFlights } from './serpapi.js';
 import { sendBark } from './bark.js';
 import { runCheckAll, getMonitorState } from './monitor.js';
 
@@ -156,6 +157,26 @@ app.post('/api/flights/preview', async (req, res) => {
     res.json({ items: items.slice(0, 20), message });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/flights/compare', async (req, res) => {
+  const { origin, destination, dep_date, back_date } = req.body || {};
+  if (!origin || !destination || !dep_date) {
+    return res.status(400).json({ error: '请先填写出发城市、目的城市和去程日期' });
+  }
+  try {
+    const settings = getSettings();
+    const result = await searchGoogleFlights({
+      apiKey: settings.serpapi_api_key,
+      origin: String(origin).trim(),
+      destination: String(destination).trim(),
+      dep_date: String(dep_date).trim(),
+      back_date: back_date ? String(back_date).trim() : '',
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 

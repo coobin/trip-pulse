@@ -146,6 +146,7 @@
           <div class="input-with-btn">
             <input name="preferred_flight" placeholder="留空盯全场最低，如 MF8334 或 MF8334+MF8333" />
             <button type="button" class="btn btn-outline" id="btnPreviewFlight">🔍 搜索航班</button>
+            <button type="button" class="btn btn-ghost" id="btnCompareGoogle">🌐 国际比价</button>
           </div>
         </label>
         <div id="flightPreviewBox" class="preview-box hidden"></div>
@@ -249,6 +250,9 @@
             <input name="bark_url" placeholder="https://api.day.app/你的Key" />
             <button type="button" class="btn btn-outline" id="btnTestBark">发送测试</button>
           </div>
+        </label>
+        <label>SerpApi Key（可选，用于 Google Flights 国际/国内比价，serpapi.com 免费版 100次/月）
+          <input name="serpapi_api_key" placeholder="留空则不启用，按需点击「国际比价」才消耗额度" />
         </label>
         <div class="grid-2">
           <label>Bark 分组名

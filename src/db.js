@@ -109,6 +109,7 @@ const DEFAULT_SETTINGS = {
   bark_url: process.env.BARK_URL || '',
   bark_group: process.env.BARK_GROUP || 'TripPulse',
   bark_sound: process.env.BARK_SOUND || 'bell',
+  serpapi_api_key: process.env.SERPAPI_API_KEY || '',
   cron_schedule: process.env.CRON_SCHEDULE || '*/30 * * * *',
   alert_cooldown_hours: process.env.ALERT_COOLDOWN_HOURS || '6',
   notify_on_new_low: 'true',
