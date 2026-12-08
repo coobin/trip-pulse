@@ -139,13 +139,25 @@
             <input name="back_date" type="date" value="2027-04-18" />
           </label>
         </div>
-        <label>重点航班号（可选，点右侧「搜索航班」可直接从飞猪实时列表中点选）
+        <label class="checkbox-row">
+          <input name="combo_mode" type="checkbox" id="comboModeToggle" /> 自由组合模式（分别查去程与返程单程，自动汇总总价）
+        </label>
+        <label><span id="preferredFlightLabel">重点航班号（可选，点右侧「搜索航班」可直接从飞猪实时列表中点选）</span>
           <div class="input-with-btn">
             <input name="preferred_flight" placeholder="留空盯全场最低，如 MF8334 或 MF8334+MF8333" />
             <button type="button" class="btn btn-outline" id="btnPreviewFlight">🔍 搜索航班</button>
           </div>
         </label>
         <div id="flightPreviewBox" class="preview-box hidden"></div>
+        <div id="comboBackWrap" class="hidden">
+          <label>返程航班号（可选，点右侧「搜返程」从返程单程列表中点选）
+            <div class="input-with-btn">
+              <input name="preferred_back_flight" placeholder="留空盯返程最低，如 SQ935+SQ8444" />
+              <button type="button" class="btn btn-outline" id="btnPreviewBackFlight">🔍 搜返程</button>
+            </div>
+          </label>
+          <div id="flightBackPreviewBox" class="preview-box hidden"></div>
+        </div>
         <div class="grid-2">
           <label>目标报警价 (¥)
             <input name="target_price" type="number" min="0" value="2200" />

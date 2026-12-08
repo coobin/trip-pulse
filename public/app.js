@@ -164,10 +164,13 @@ function renderOverview() {
               <h3 class="card-title">${esc(f.name)}</h3>
               <div class="card-meta">
                 ${esc(f.origin)} → ${esc(f.destination)} · ${esc(f.dep_date)}${f.back_date ? ` ~ ${esc(f.back_date)}` : '（单程）'}
-                ${f.preferred_flight ? ` · 盯 ${esc(f.preferred_flight)}` : ''}
+                ${f.combo_mode
+                  ? `${f.preferred_flight ? ` · 去 ${esc(f.preferred_flight)}` : ''}${f.preferred_back_flight ? ` / 返 ${esc(f.preferred_back_flight)}` : ''}`
+                  : (f.preferred_flight ? ` · 盯 ${esc(f.preferred_flight)}` : '')}
               </div>
             </div>
             <div>
+              ${f.combo_mode ? '<span class="tag">自由组合</span>' : ''}
               ${hitTarget ? '<span class="tag good">已达目标价</span>' : ''}
               ${lowSeats ? `<span class="tag danger">余票 ${s.latest_seats_left}</span>` : ''}
               ${!f.enabled ? '<span class="tag warn">已暂停</span>' : ''}
@@ -209,7 +212,8 @@ function renderOverview() {
           <div class="card-foot">
             <span class="muted">${s.latest_checked_at ? `更新：${s.latest_checked_at.slice(5, 16)}` : '等待首次查价'}</span>
             <div class="card-actions">
-              ${s.latest_booking_url ? `<a class="btn btn-sm btn-primary" href="${esc(s.latest_booking_url)}" target="_blank" rel="noopener">去预订</a>` : ''}
+              ${s.latest_booking_url ? `<a class="btn btn-sm btn-primary" href="${esc(s.latest_booking_url)}" target="_blank" rel="noopener">${s.extra?.back_booking_url ? '去程预订' : '去预订'}</a>` : ''}
+              ${s.extra?.back_booking_url ? `<a class="btn btn-sm btn-outline" href="${esc(s.extra.back_booking_url)}" target="_blank" rel="noopener">返程预订</a>` : ''}
               <button class="btn btn-sm btn-ghost" data-run-type="flight" data-run-id="${f.id}">查一次</button>
               <button class="btn btn-sm btn-ghost" data-edit-flight="${f.id}">编辑</button>
               <button class="btn btn-sm btn-danger" data-del-flight="${f.id}">删</button>
@@ -387,11 +391,25 @@ async function loadRecords() {
 function openModal(id) { $('#' + id).classList.remove('hidden'); }
 function closeModal(id) { $('#' + id).classList.add('hidden'); }
 
+function syncComboUI() {
+  const form = $('#flightForm');
+  const isCombo = form.combo_mode.checked;
+  $('#comboBackWrap').classList.toggle('hidden', !isCombo);
+  $('#preferredFlightLabel').textContent = isCombo
+    ? '去程航班号（可选，点右侧「搜去程」从去程单程列表中点选）'
+    : '重点航班号（可选，点右侧「搜索航班」可直接从飞猪实时列表中点选）';
+  $('#btnPreviewFlight').textContent = isCombo ? '🔍 搜去程' : '🔍 搜索航班';
+}
+
 function openFlightModal(item = null) {
   const form = $('#flightForm');
   form.reset();
+  delete form.dataset.outPrice;
+  delete form.dataset.inPrice;
   $('#flightPreviewBox').classList.add('hidden');
   $('#flightPreviewBox').innerHTML = '';
+  $('#flightBackPreviewBox').classList.add('hidden');
+  $('#flightBackPreviewBox').innerHTML = '';
   $('#flightModalTitle').textContent = item ? '编辑机票监控' : '添加机票监控';
   form.id.value = item?.id || '';
   form.name.value = item?.name || '';
@@ -399,10 +417,13 @@ function openFlightModal(item = null) {
   form.destination.value = item?.destination || '巴厘岛';
   form.dep_date.value = item?.dep_date || '2027-04-10';
   form.back_date.value = item?.back_date || '2027-04-18';
+  form.combo_mode.checked = Boolean(item?.combo_mode);
   form.preferred_flight.value = item?.preferred_flight || '';
+  form.preferred_back_flight.value = item?.preferred_back_flight || '';
   form.target_price.value = item?.target_price ?? 2200;
   form.low_seats_threshold.value = item?.low_seats_threshold ?? 3;
   form.enabled.checked = item ? Boolean(item.enabled) : true;
+  syncComboUI();
   openModal('flightModal');
 }
 
@@ -551,18 +572,40 @@ $('#btnOpenSettings').addEventListener('click', () => openSettingsModal());
 $('#filterType').addEventListener('change', () => { $('#filterWatch').value = ''; loadRecords(); });
 $('#filterWatch').addEventListener('change', () => loadRecords());
 
-$('#btnPreviewFlight').addEventListener('click', async () => {
+$('#comboModeToggle').addEventListener('change', () => {
+  syncComboUI();
+  $('#flightPreviewBox').classList.add('hidden');
+  $('#flightBackPreviewBox').classList.add('hidden');
+});
+
+async function runFlightPreview({ mode, box, btn }) {
   const form = $('#flightForm');
-  const box = $('#flightPreviewBox');
-  const btn = $('#btnPreviewFlight');
-  const origin = form.origin.value.trim();
-  const destination = form.destination.value.trim();
-  const dep_date = form.dep_date.value;
-  const back_date = form.back_date.value;
-  if (!origin || !destination || !dep_date) {
+  const isCombo = form.combo_mode.checked;
+  const rawOrigin = form.origin.value.trim();
+  const rawDest = form.destination.value.trim();
+  const depDate = form.dep_date.value;
+  const backDate = form.back_date.value;
+
+  let origin = rawOrigin;
+  let destination = rawDest;
+  let dep_date = depDate;
+  let back_date = isCombo ? '' : backDate;
+
+  if (mode === 'back') {
+    if (!rawOrigin || !rawDest || !backDate) {
+      showToast('请先填写出发城市、目的城市和返程日期');
+      return;
+    }
+    origin = rawDest;
+    destination = rawOrigin;
+    dep_date = backDate;
+    back_date = '';
+  } else if (!origin || !destination || !dep_date) {
     showToast('请先填写出发城市、目的城市和去程日期');
     return;
   }
+
+  const origText = btn.textContent;
   btn.disabled = true;
   btn.textContent = '搜索中…';
   box.classList.remove('hidden');
@@ -598,25 +641,50 @@ $('#btnPreviewFlight').addEventListener('click', async () => {
         const picked = res.items[Number(el.dataset.pickIdx)];
         const uniqueNos = [...new Set(picked.flightNos || [])];
         const flightStr = uniqueNos.join('+');
-        form.preferred_flight.value = flightStr;
-        if (!form.name.value.trim()) {
-          const arrow = back_date ? '↔' : '→';
-          form.name.value = `${origin} ${arrow} ${destination}${flightStr ? ` (${flightStr})` : ''}`;
+        if (mode === 'back') {
+          form.preferred_back_flight.value = flightStr;
+          if (picked.price) form.dataset.inPrice = String(picked.price);
+        } else {
+          form.preferred_flight.value = flightStr;
+          if (picked.price) form.dataset.outPrice = String(picked.price);
         }
-        if (picked.price) {
-          form.target_price.value = Math.max(100, Math.floor((picked.price * 0.9) / 10) * 10);
+        if (isCombo) {
+          const outP = Number(form.dataset.outPrice || 0);
+          const inP = Number(form.dataset.inPrice || 0);
+          const sumP = outP + inP;
+          if (sumP > 0) {
+            form.target_price.value = Math.max(100, Math.floor((sumP * 0.9) / 10) * 10);
+          }
+          if (!form.name.value.trim()) {
+            form.name.value = `${rawOrigin} ↔ ${rawDest}（自由组合）`;
+          }
+        } else {
+          if (!form.name.value.trim()) {
+            const arrow = backDate ? '↔' : '→';
+            form.name.value = `${rawOrigin} ${arrow} ${rawDest}${flightStr ? ` (${flightStr})` : ''}`;
+          }
+          if (picked.price) {
+            form.target_price.value = Math.max(100, Math.floor((picked.price * 0.9) / 10) * 10);
+          }
         }
         box.classList.add('hidden');
-        showToast(`已选中 ${flightStr || '该航班'}（¥${picked.price}），目标价默认设为 9 折`);
+        showToast(`已选中${mode === 'back' ? '返程' : (isCombo ? '去程' : '')} ${flightStr || '该航班'}（¥${picked.price}）`);
       });
     });
   } catch (err) {
     box.innerHTML = `<div class="muted" style="padding:8px;color:var(--danger)">搜索失败：${esc(err.message)}</div>`;
   } finally {
     btn.disabled = false;
-    btn.textContent = '🔍 搜索航班';
+    btn.textContent = origText;
   }
-});
+}
+
+$('#btnPreviewFlight').addEventListener('click', () =>
+  runFlightPreview({ mode: 'out', box: $('#flightPreviewBox'), btn: $('#btnPreviewFlight') })
+);
+$('#btnPreviewBackFlight').addEventListener('click', () =>
+  runFlightPreview({ mode: 'back', box: $('#flightBackPreviewBox'), btn: $('#btnPreviewBackFlight') })
+);
 
 $('#btnPreviewHotel').addEventListener('click', async () => {
   const form = $('#hotelForm');
@@ -678,7 +746,9 @@ $('#flightForm').addEventListener('submit', async e => {
     destination: f.destination.value,
     dep_date: f.dep_date.value,
     back_date: f.back_date.value,
+    combo_mode: f.combo_mode.checked,
     preferred_flight: f.preferred_flight.value,
+    preferred_back_flight: f.preferred_back_flight.value,
     target_price: Number(f.target_price.value) || 0,
     low_seats_threshold: Number(f.low_seats_threshold.value) || 0,
     enabled: f.enabled.checked,

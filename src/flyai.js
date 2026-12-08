@@ -177,7 +177,77 @@ export async function searchFlightsRaw({ origin, destination, dep_date, back_dat
   return { items: parsed, message: parsed.length ? '' : '返回票价无法解析（请检查 FLYAI_API_KEY）' };
 }
 
+function pickFlight(parsed, preferredStr) {
+  const prefTokens = (preferredStr || '')
+    .trim()
+    .toUpperCase()
+    .split(/[,+\s/]+/)
+    .filter(Boolean);
+  if (prefTokens.length) {
+    const prefMatch = parsed.find(x =>
+      prefTokens.every(tok => x.flightNos.some(no => no.includes(tok)))
+    );
+    if (prefMatch) return { chosen: prefMatch, matched: true };
+  }
+  return { chosen: parsed[0], matched: false };
+}
+
 export async function queryFlightWatch(watch) {
+  // 自由组合模式：分别查去程单程与返程单程，相加作为总价
+  if (watch.combo_mode && watch.back_date) {
+    const outRes = await searchFlightsRaw({
+      origin: watch.origin,
+      destination: watch.destination,
+      dep_date: watch.dep_date,
+      back_date: '',
+    });
+    if (!outRes.items.length) {
+      return { status: 'empty', error_msg: `去程${outRes.message || '暂无票源'}` };
+    }
+    const inRes = await searchFlightsRaw({
+      origin: watch.destination,
+      destination: watch.origin,
+      dep_date: watch.back_date,
+      back_date: '',
+    });
+    if (!inRes.items.length) {
+      return { status: 'empty', error_msg: `返程${inRes.message || '暂无票源'}` };
+    }
+
+    const outPick = pickFlight(outRes.items, watch.preferred_flight);
+    const inPick = pickFlight(inRes.items, watch.preferred_back_flight);
+    const totalPrice = Number((outPick.chosen.price + inPick.chosen.price).toFixed(2));
+    const seatCandidates = [outPick.chosen.seats, inPick.chosen.seats].filter(
+      s => s !== null && s !== undefined
+    );
+    const seatsLeft = seatCandidates.length ? Math.min(...seatCandidates) : null;
+
+    return {
+      status: 'ok',
+      price: totalPrice,
+      seats_left: seatsLeft,
+      matched_name: `去 ¥${outPick.chosen.price} ${outPick.chosen.summary} ｜ 返 ¥${inPick.chosen.price} ${inPick.chosen.summary}`,
+      booking_url: outPick.chosen.jumpUrl,
+      extra_info: {
+        combo_mode: true,
+        matched_preferred: outPick.matched && inPick.matched,
+        outbound_price: outPick.chosen.price,
+        inbound_price: inPick.chosen.price,
+        back_booking_url: inPick.chosen.jumpUrl,
+        journeys: [
+          {
+            label: `去程（单程 ¥${outPick.chosen.price}）`,
+            segments: outPick.chosen.journeysDetail?.[0]?.segments || [],
+          },
+          {
+            label: `返程（单程 ¥${inPick.chosen.price}）`,
+            segments: inPick.chosen.journeysDetail?.[0]?.segments || [],
+          },
+        ],
+      },
+    };
+  }
+
   const { items: parsed, message } = await searchFlightsRaw({
     origin: watch.origin,
     destination: watch.destination,
@@ -190,22 +260,7 @@ export async function queryFlightWatch(watch) {
   }
 
   // 如果用户指定了关注航班号（如 MF8334 或 MF8334+MF8333），优先盯匹配所有指定航班号的方案
-  let chosen = parsed[0];
-  let matchedByPreferred = false;
-  const prefTokens = (watch.preferred_flight || '')
-    .trim()
-    .toUpperCase()
-    .split(/[,+\s/]+/)
-    .filter(Boolean);
-  if (prefTokens.length) {
-    const prefMatch = parsed.find(x =>
-      prefTokens.every(tok => x.flightNos.some(no => no.includes(tok)))
-    );
-    if (prefMatch) {
-      chosen = prefMatch;
-      matchedByPreferred = true;
-    }
-  }
+  const { chosen, matched: matchedByPreferred } = pickFlight(parsed, watch.preferred_flight);
 
   return {
     status: 'ok',

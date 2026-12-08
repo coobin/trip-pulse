@@ -80,6 +80,15 @@ db.exec(`
   );
 `);
 
+// 兼容旧库：补充自由组合模式字段
+const flightCols = db.prepare('PRAGMA table_info(flight_watches)').all().map(c => c.name);
+if (!flightCols.includes('combo_mode')) {
+  db.exec('ALTER TABLE flight_watches ADD COLUMN combo_mode INTEGER DEFAULT 0');
+}
+if (!flightCols.includes('preferred_back_flight')) {
+  db.exec("ALTER TABLE flight_watches ADD COLUMN preferred_back_flight TEXT DEFAULT ''");
+}
+
 export function nowShanghaiISO() {
   const now = new Date();
   const parts = new Intl.DateTimeFormat('sv-SE', {
@@ -174,8 +183,8 @@ export function getFlightWatch(id) {
 export function createFlightWatch(data) {
   const res = db.prepare(`
     INSERT INTO flight_watches
-      (name, origin, destination, dep_date, back_date, preferred_flight, target_price, low_seats_threshold, enabled, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (name, origin, destination, dep_date, back_date, preferred_flight, combo_mode, preferred_back_flight, target_price, low_seats_threshold, enabled, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     data.name.trim(),
     data.origin.trim(),
@@ -183,6 +192,8 @@ export function createFlightWatch(data) {
     data.dep_date.trim(),
     (data.back_date || '').trim(),
     (data.preferred_flight || '').trim().toUpperCase(),
+    data.combo_mode ? 1 : 0,
+    (data.preferred_back_flight || '').trim().toUpperCase(),
     Number(data.target_price) || 0,
     Number(data.low_seats_threshold) || 3,
     data.enabled === false ? 0 : 1,
@@ -197,7 +208,8 @@ export function updateFlightWatch(id, data) {
   db.prepare(`
     UPDATE flight_watches SET
       name = ?, origin = ?, destination = ?, dep_date = ?, back_date = ?,
-      preferred_flight = ?, target_price = ?, low_seats_threshold = ?, enabled = ?
+      preferred_flight = ?, combo_mode = ?, preferred_back_flight = ?,
+      target_price = ?, low_seats_threshold = ?, enabled = ?
     WHERE id = ?
   `).run(
     (data.name ?? cur.name).trim(),
@@ -206,6 +218,8 @@ export function updateFlightWatch(id, data) {
     (data.dep_date ?? cur.dep_date).trim(),
     (data.back_date ?? cur.back_date ?? '').trim(),
     (data.preferred_flight ?? cur.preferred_flight ?? '').trim().toUpperCase(),
+    data.combo_mode !== undefined ? (data.combo_mode ? 1 : 0) : (cur.combo_mode || 0),
+    (data.preferred_back_flight ?? cur.preferred_back_flight ?? '').trim().toUpperCase(),
     data.target_price !== undefined ? Number(data.target_price) || 0 : cur.target_price,
     data.low_seats_threshold !== undefined ? Number(data.low_seats_threshold) || 0 : cur.low_seats_threshold,
     data.enabled !== undefined ? (data.enabled ? 1 : 0) : cur.enabled,
