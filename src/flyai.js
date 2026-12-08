@@ -187,7 +187,7 @@ function pickFlight(parsed, preferredStr) {
     const prefMatch = parsed.find(x =>
       prefTokens.every(tok => x.flightNos.some(no => no.includes(tok)))
     );
-    if (prefMatch) return { chosen: prefMatch, matched: true };
+    return prefMatch ? { chosen: prefMatch, matched: true } : { chosen: null, matched: false };
   }
   return { chosen: parsed[0], matched: false };
 }
@@ -215,7 +215,19 @@ export async function queryFlightWatch(watch) {
     }
 
     const outPick = pickFlight(outRes.items, watch.preferred_flight);
+    if (!outPick.chosen) {
+      return {
+        status: 'empty',
+        error_msg: `去程未匹配到指定航班 ${watch.preferred_flight}（本轮去程最低 ¥${outRes.items[0].price}）`,
+      };
+    }
     const inPick = pickFlight(inRes.items, watch.preferred_back_flight);
+    if (!inPick.chosen) {
+      return {
+        status: 'empty',
+        error_msg: `返程未匹配到指定航班 ${watch.preferred_back_flight}（本轮返程最低 ¥${inRes.items[0].price}）`,
+      };
+    }
     const totalPrice = Number((outPick.chosen.price + inPick.chosen.price).toFixed(2));
     const seatCandidates = [outPick.chosen.seats, inPick.chosen.seats].filter(
       s => s !== null && s !== undefined
@@ -261,6 +273,12 @@ export async function queryFlightWatch(watch) {
 
   // 如果用户指定了关注航班号（如 MF8334 或 MF8334+MF8333），优先盯匹配所有指定航班号的方案
   const { chosen, matched: matchedByPreferred } = pickFlight(parsed, watch.preferred_flight);
+  if (!chosen) {
+    return {
+      status: 'empty',
+      error_msg: `未匹配到指定航班 ${watch.preferred_flight}（本轮全场最低 ¥${parsed[0].price}）`,
+    };
+  }
 
   return {
     status: 'ok',
