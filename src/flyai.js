@@ -125,6 +125,20 @@ function flightNumbersOfItem(item) {
   return nums;
 }
 
+function extractJourneysDetail(item) {
+  const js = item.journeys || [];
+  return js.map((j, idx) => ({
+    label: js.length > 1 ? (idx === 0 ? '去程' : '返程') : '行程',
+    segments: (j.segments || []).map(s => ({
+      flightNo: `${s.marketingTransportName || ''}${s.marketingTransportNo || ''}`,
+      depTime: (s.depDateTime || '').slice(5, 16),
+      arrTime: (s.arrDateTime || '').slice(5, 16),
+      depCity: s.depCityName || s.depAirportName || '',
+      arrCity: s.arrCityName || s.arrAirportName || '',
+    })),
+  }));
+}
+
 export async function searchFlightsRaw({ origin, destination, dep_date, back_date }) {
   const args = [
     'search-flight',
@@ -153,6 +167,7 @@ export async function searchFlightsRaw({ origin, destination, dep_date, back_dat
       summary: journeys.join(' ｜ '),
       outbound: journeys[0] || '',
       inbound: journeys[1] || '',
+      journeysDetail: extractJourneysDetail(item),
       tags: item.tags || [],
       jumpUrl: item.jumpUrl || '',
     };
@@ -200,6 +215,7 @@ export async function queryFlightWatch(watch) {
     booking_url: chosen.jumpUrl,
     extra_info: {
       matched_preferred: matchedByPreferred,
+      journeys: chosen.journeysDetail,
       overall_lowest_price: parsed[0].price,
       overall_lowest_summary: parsed[0].summary,
       top_options: parsed.slice(0, 5).map(o => ({

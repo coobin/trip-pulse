@@ -166,6 +166,9 @@ app.post('/api/flights', (req, res) => {
   }
   const created = createFlightWatch(req.body);
   res.status(201).json(enrichWatch('flight', created));
+  runCheckAll({ onlyType: 'flight', onlyId: created.id }).catch(err =>
+    console.error('[server] 新增机票自动首查失败:', err)
+  );
 });
 
 app.put('/api/flights/:id', (req, res) => {

@@ -239,6 +239,21 @@ body {
   word-break: break-word;
 }
 
+.seg-box { display: flex; flex-direction: column; gap: 6px; }
+.seg-group { display: flex; flex-direction: column; gap: 3px; }
+.seg-label { font-size: 11px; font-weight: 600; color: var(--muted); }
+.seg-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.seg-time { font-weight: 600; color: var(--text); white-space: nowrap; }
+.seg-route { color: var(--muted); }
+.seg-no { color: var(--primary); font-weight: 500; }
+
 .chart-box {
   background: var(--surface-soft);
   border: 1px solid var(--border);

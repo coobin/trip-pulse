@@ -104,6 +104,22 @@ function renderDelta(delta) {
   return `<span class="delta flat">持平</span>`;
 }
 
+function renderFlightSegments(journeys) {
+  if (!Array.isArray(journeys) || !journeys.length) return '';
+  return journeys.map(j => `
+    <div class="seg-group">
+      <div class="seg-label">${esc(j.label || '行程')}</div>
+      ${(j.segments || []).map(seg => `
+        <div class="seg-row">
+          <span class="seg-time num">${esc(seg.depTime)} → ${esc(seg.arrTime)}</span>
+          <span class="seg-route">${esc(seg.depCity)}${seg.depCity && seg.arrCity ? '→' : ''}${esc(seg.arrCity)}</span>
+          <span class="seg-no">${esc(seg.flightNo)}</span>
+        </div>
+      `).join('')}
+    </div>
+  `).join('');
+}
+
 function renderOverview() {
   const ov = state.overview;
   if (!ov) return;
@@ -181,9 +197,11 @@ function renderOverview() {
             </div>
           </div>
 
-          ${s.latest_matched_name
-            ? `<div class="matched-box">${esc(s.latest_matched_name)}</div>`
-            : (s.latest_error ? `<div class="matched-box" style="border-left-color:#c43d3d">${esc(s.latest_error)}</div>` : '')}
+          ${s.extra?.journeys?.length
+            ? `<div class="matched-box seg-box">${renderFlightSegments(s.extra.journeys)}</div>`
+            : (s.latest_matched_name
+              ? `<div class="matched-box">${esc(s.latest_matched_name)}</div>`
+              : (s.latest_error ? `<div class="matched-box" style="border-left-color:#c43d3d">${esc(s.latest_error)}</div>` : ''))}
 
           ${renderSvgChart(s.series, f.target_price)}
           ${topHtml}
@@ -288,9 +306,23 @@ function renderRecords() {
     $('#recordsBody').innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px;">暂无查询记录，点击右上角「立即查价」马上抓取第一条记录</td></tr>`;
     return;
   }
-  $('#recordsBody').innerHTML = rows.map(r => `
+  const collapsed = [];
+  const lastByWatch = new Map();
+  for (const r of rows) {
+    const watchKey = `${r.watch_type}:${r.watch_id}`;
+    const sig = `${r.price ?? ''}|${r.matched_name || ''}|${r.seats_left ?? ''}|${r.status || ''}|${r.error_msg || ''}`;
+    const prev = lastByWatch.get(watchKey);
+    if (prev && prev._sig === sig) {
+      prev._count += 1;
+    } else {
+      const entry = { ...r, _sig: sig, _count: 1 };
+      collapsed.push(entry);
+      lastByWatch.set(watchKey, entry);
+    }
+  }
+  $('#recordsBody').innerHTML = collapsed.map(r => `
     <tr>
-      <td class="num">${esc(r.checked_at)}</td>
+      <td class="num">${esc(r.checked_at)}${r._count > 1 ? `<div class="muted" style="font-size:11px;">连续 ${r._count} 次无变化</div>` : ''}</td>
       <td>${r.watch_type === 'flight' ? '<span class="tag">机票</span>' : '<span class="tag good">酒店</span>'}</td>
       <td>${esc(r.watch_name)}</td>
       <td class="num">${fmtPrice(r.price)}</td>
@@ -548,11 +580,13 @@ $('#btnPreviewFlight').addEventListener('click', async () => {
       const flightTag = it.flightNos?.length ? it.flightNos.join('+') : '';
       const seatsStr = it.seats !== null && it.seats !== undefined ? `余 ${it.seats} 张` : '';
       const tagStr = (it.tags || []).slice(0, 3).join(' · ');
+      const segHtml = it.journeysDetail?.length
+        ? renderFlightSegments(it.journeysDetail)
+        : `<strong>${esc(it.outbound || it.summary)}</strong>${it.inbound ? `<div class="muted">返：${esc(it.inbound)}</div>` : ''}`;
       return `
       <div class="preview-item" data-pick-idx="${idx}">
-        <div>
-          <strong>${esc(it.outbound || it.summary)}</strong>
-          ${it.inbound ? `<div class="muted">返：${esc(it.inbound)}</div>` : ''}
+        <div style="flex:1;min-width:0;">
+          ${segHtml}
           <div class="muted">${esc([flightTag, seatsStr, tagStr].filter(Boolean).join(' ｜ '))}</div>
         </div>
         <div class="num" style="color:var(--primary);white-space:nowrap;">¥${it.price}</div>
