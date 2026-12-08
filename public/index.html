@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TripPulse · 机酒价格监控</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">🌴</div>
+        <div>
+          <h1>TripPulse</h1>
+          <div class="subtitle" id="statusLine">正在加载服务状态…</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-primary" id="btnRunAll">⟳ 立即查价</button>
+        <button class="btn btn-ghost" id="btnOpenSettings">⚙ 设置 &amp; Bark</button>
+        <a class="btn btn-ghost" href="/api/records.csv" download>↓ 导出 CSV</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main">
+    <!-- 状态摘要条 -->
+    <section class="status-strip" id="statusStrip"></section>
+
+    <!-- 机票监控 -->
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2>✈️ 机票监控</h2>
+          <p class="muted">每轮查价自动记录实时票价与余票，跌破目标价 / 创新低 / 余票告急自动推 Bark</p>
+        </div>
+        <button class="btn btn-outline" id="btnAddFlight">+ 添加机票监控</button>
+      </div>
+      <div class="card-grid" id="flightList"></div>
+    </section>
+
+    <!-- 酒店监控 -->
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2>🏨 心仪酒店监控</h2>
+          <p class="muted">填入心仪酒店名即可每半小时记录房价走势，支持先「试搜预览」精准匹配房源</p>
+        </div>
+        <button class="btn btn-outline" id="btnAddHotel">+ 添加心仪酒店</button>
+      </div>
+      <div class="card-grid" id="hotelList"></div>
+    </section>
+
+    <!-- 历史查询记录 & 报警日志 -->
+    <section class="section">
+      <div class="tabs-bar">
+        <div class="tabs">
+          <button class="tab active" data-tab="records">📋 每一次查询记录</button>
+          <button class="tab" data-tab="alerts">🔔 Bark 报警日志</button>
+        </div>
+        <div class="filter-row" id="recordFilters">
+          <select id="filterType" class="select-sm">
+            <option value="">全部类型</option>
+            <option value="flight">仅机票</option>
+            <option value="hotel">仅酒店</option>
+          </select>
+          <select id="filterWatch" class="select-sm">
+            <option value="">全部监控项</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="tabRecords" class="panel">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>查询时间</th>
+                <th>类型</th>
+                <th>监控项</th>
+                <th>价格 (CNY)</th>
+                <th>匹配航班 / 房源</th>
+                <th>余票</th>
+                <th>状态</th>
+                <th>链接</th>
+              </tr>
+            </thead>
+            <tbody id="recordsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tabAlerts" class="panel hidden">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>发送时间</th>
+                <th>标题</th>
+                <th>内容</th>
+                <th>Bark 状态</th>
+                <th>链接</th>
+              </tr>
+            </thead>
+            <tbody id="alertsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 机票弹窗 -->
+  <div class="modal hidden" id="flightModal">
+    <div class="modal-backdrop" data-close="flightModal"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="flightModalTitle">添加机票监控</h3>
+        <button class="icon-btn" data-close="flightModal">✕</button>
+      </div>
+      <form id="flightForm" class="form">
+        <input type="hidden" name="id" />
+        <label>名称
+          <input name="name" required placeholder="例如：长沙 ↔ 巴厘岛（方案2 往返）" />
+        </label>
+        <div class="grid-2">
+          <label>出发城市
+            <input name="origin" required value="长沙" />
+          </label>
+          <label>目的城市
+            <input name="destination" required value="巴厘岛" />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>去程日期
+            <input name="dep_date" type="date" required value="2027-04-10" />
+          </label>
+          <label>返程日期（单程可留空）
+            <input name="back_date" type="date" value="2027-04-18" />
+          </label>
+        </div>
+        <div class="grid-3">
+          <label>重点航班号（可选）
+            <input name="preferred_flight" placeholder="如 MF8334" />
+          </label>
+          <label>目标报警价 (¥)
+            <input name="target_price" type="number" min="0" value="2200" />
+          </label>
+          <label>余票告急阈值
+            <input name="low_seats_threshold" type="number" min="0" value="3" />
+          </label>
+        </div>
+        <label class="checkbox-row">
+          <input name="enabled" type="checkbox" checked /> 启用定时监控
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close="flightModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 酒店弹窗 -->
+  <div class="modal hidden" id="hotelModal">
+    <div class="modal-backdrop" data-close="hotelModal"></div>
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="hotelModalTitle">添加心仪酒店</h3>
+        <button class="icon-btn" data-close="hotelModal">✕</button>
+      </div>
+      <div class="preset-bar">
+        <span class="muted">快速套用方案 2 行程日期：</span>
+        <button type="button" class="chip" data-preset="canggu">Canggu (4/10–4/12)</button>
+        <button type="button" class="chip" data-preset="uluwatu">Uluwatu (4/12–4/14)</button>
+        <button type="button" class="chip" data-preset="gilit">Gili T (4/14–4/17)</button>
+      </div>
+      <form id="hotelForm" class="form">
+        <input type="hidden" name="id" />
+        <div class="grid-2">
+          <label>目的地（城市/岛名）
+            <input name="dest_name" required value="巴厘岛" placeholder="巴厘岛 或 吉利群岛" />
+          </label>
+          <label>区域标签（可选）
+            <input name="area_tag" placeholder="Canggu / Uluwatu / Gili T" />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>入住日期
+            <input name="check_in" type="date" required value="2027-04-10" />
+          </label>
+          <label>离店日期
+            <input name="check_out" type="date" required value="2027-04-12" />
+          </label>
+        </div>
+        <label>酒店名称（中英文均可，可点右侧「试搜预览」直接挑选）
+          <div class="input-with-btn">
+            <input name="name" required placeholder="输入心仪酒店名或关键词，如 长谷雷加里别墅 / Aston" />
+            <button type="button" class="btn btn-outline" id="btnPreviewHotel">🔍 试搜预览</button>
+          </div>
+        </label>
+        <div id="hotelPreviewBox" class="preview-box hidden"></div>
+        <div class="grid-2">
+          <label>搜索关键词（留空则同酒店名）
+            <input name="keywords" placeholder="默认自动使用酒店名" />
+          </label>
+          <label>每晚目标报警价 (¥，0 表示仅创新低提醒)
+            <input name="target_price" type="number" min="0" value="600" />
+          </label>
+        </div>
+        <label class="checkbox-row">
+          <input name="enabled" type="checkbox" checked /> 启用定时监控
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close="hotelModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存并开始盯价</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 设置 & Bark 弹窗 -->
+  <div class="modal hidden" id="settingsModal">
+    <div class="modal-backdrop" data-close="settingsModal"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>设置 &amp; Bark 推送</h3>
+        <button class="icon-btn" data-close="settingsModal">✕</button>
+      </div>
+      <form id="settingsForm" class="form">
+        <label>Bark 推送地址（App 里复制的个人链接）
+          <div class="input-with-btn">
+            <input name="bark_url" placeholder="https://api.day.app/你的Key" />
+            <button type="button" class="btn btn-outline" id="btnTestBark">发送测试</button>
+          </div>
+        </label>
+        <div class="grid-2">
+          <label>Bark 分组名
+            <input name="bark_group" value="TripPulse" />
+          </label>
+          <label>Bark 提示音
+            <input name="bark_sound" value="bell" placeholder="bell / alarm / glass" />
+          </label>
+        </div>
+        <label>定时查价频率（Cron 表达式，北京时间）
+          <input name="cron_schedule" value="*/30 * * * *" />
+          <div class="preset-bar compact">
+            <button type="button" class="chip" data-cron="*/30 * * * *">每30分钟</button>
+            <button type="button" class="chip" data-cron="0 * * * *">每1小时</button>
+            <button type="button" class="chip" data-cron="0 */3 * * *">每3小时</button>
+            <button type="button" class="chip" data-cron="0 9,21 * * *">早9晚9</button>
+          </div>
+        </label>
+        <label>同价提醒冷却时间（小时，继续降价会无视冷却立即推）
+          <input name="alert_cooldown_hours" type="number" min="0" value="6" />
+        </label>
+        <div class="switches">
+          <label class="checkbox-row"><input name="notify_on_new_low" type="checkbox" /> 创历史新低时立即推送</label>
+          <label class="checkbox-row"><input name="notify_on_target" type="checkbox" /> 低于目标价时推送</label>
+          <label class="checkbox-row"><input name="notify_on_low_seats" type="checkbox" /> 机票余票 ≤ 阈值时推送</label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close="settingsModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

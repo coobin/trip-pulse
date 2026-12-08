@@ -1,0 +1,15 @@
+{
+  "name": "trip-pulse",
+  "version": "1.0.0",
+  "description": "TripPulse — 机酒价格自动监控服务（FlyAI + SQLite 历史记录 + Web 走势看板 + Bark 推送）",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "@fly-ai/flyai-cli": "latest",
+    "express": "^4.21.2",
+    "node-cron": "^3.0.3"
+  }
+}

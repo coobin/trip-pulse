@@ -1,0 +1,269 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const LOCAL_FLYAI_BIN = path.join(process.cwd(), 'node_modules', '.bin', 'flyai');
+
+function getFlyaiBin() {
+  if (fs.existsSync(LOCAL_FLYAI_BIN)) return LOCAL_FLYAI_BIN;
+  return 'flyai';
+}
+
+// 确保容器/本机的 ~/.flyai/config.json 写入了环境变量中的 FLYAI_API_KEY
+export function ensureFlyaiConfig() {
+  const key = (process.env.FLYAI_API_KEY || '').trim();
+  if (!key || key === 'your_flyai_api_key_here') return false;
+  const dir = path.join(os.homedir(), '.flyai');
+  const file = path.join(dir, 'config.json');
+  fs.mkdirSync(dir, { recursive: true });
+  let cfg = {};
+  try {
+    if (fs.existsSync(file)) cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    cfg = {};
+  }
+  if (cfg.FLYAI_API_KEY !== key) {
+    cfg.FLYAI_API_KEY = key;
+    fs.writeFileSync(file, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  }
+  return true;
+}
+
+// 全局串行队列 + 请求间隔，避免触发飞猪 MCP 429 频率限制
+let queueTail = Promise.resolve();
+let lastCallAt = 0;
+const MIN_GAP_MS = 2800;
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function execFlyaiOnce(args) {
+  return new Promise((resolve, reject) => {
+    execFile(getFlyaiBin(), args, { timeout: 30000, maxBuffer: 5 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const out = (stdout || '').trim();
+      const errText = (stderr || '').trim();
+      if (err) {
+        const msg = errText || out || err.message;
+        const e = new Error(msg);
+        e.isRateLimit = /429|Rate limit/i.test(msg);
+        return reject(e);
+      }
+      try {
+        resolve(JSON.parse(out));
+      } catch {
+        reject(new Error(`FlyAI 返回非 JSON: ${out.slice(0, 200)}`));
+      }
+    });
+  });
+}
+
+export function callFlyai(args) {
+  ensureFlyaiConfig();
+  const job = queueTail.then(async () => {
+    const wait = MIN_GAP_MS - (Date.now() - lastCallAt);
+    if (wait > 0) await sleep(wait);
+
+    let attempt = 0;
+    while (true) {
+      lastCallAt = Date.now();
+      try {
+        return await execFlyaiOnce(args);
+      } catch (err) {
+        attempt += 1;
+        if (err.isRateLimit && attempt <= 2) {
+          await sleep(5000 * attempt);
+          continue;
+        }
+        throw err;
+      }
+    }
+  });
+  queueTail = job.catch(() => {});
+  return job;
+}
+
+function parsePriceNumber(val) {
+  if (val === null || val === undefined) return null;
+  const s = String(val).replace(/,/g, '');
+  if (/x/i.test(s)) return null; // 未配置正式 Key 时会出现 ¥6xx 打码价
+  const m = s.match(/(\d+(?:\.\d+)?)/);
+  return m ? Number(m[1]) : null;
+}
+
+function formatJourney(j) {
+  const segs = j.segments || [];
+  if (!segs.length) return '';
+  const dep = (segs[0].depDateTime || '').slice(5, 16);
+  const arr = (segs[segs.length - 1].arrDateTime || '').slice(5, 16);
+  const flights = segs.map(s => `${s.marketingTransportName || ''}${s.marketingTransportNo || ''}`).join('+');
+  const via = segs.slice(0, -1).map(s => s.arrCityName).filter(Boolean).join('+');
+  const td = Number(j.totalDuration || 0);
+  const durStr = td ? `${Math.floor(td / 60)}h${td % 60}m` : '';
+  return `${dep}→${arr} ${flights}${via ? `(经${via})` : '(直飞)'}${durStr ? ' ' + durStr : ''}`;
+}
+
+function minSeatsOfItem(item) {
+  const quantities = [];
+  for (const j of item.journeys || []) {
+    for (const s of j.segments || []) {
+      const q = Number(s.quantity);
+      if (Number.isFinite(q) && q > 0) quantities.push(q);
+    }
+  }
+  return quantities.length ? Math.min(...quantities) : null;
+}
+
+function flightNumbersOfItem(item) {
+  const nums = [];
+  for (const j of item.journeys || []) {
+    for (const s of j.segments || []) {
+      if (s.marketingTransportNo) nums.push(String(s.marketingTransportNo).toUpperCase());
+    }
+  }
+  return nums;
+}
+
+export async function queryFlightWatch(watch) {
+  const args = [
+    'search-flight',
+    '--origin', watch.origin,
+    '--destination', watch.destination,
+    '--dep-date', watch.dep_date,
+    '--sort-type', '3',
+  ];
+  if (watch.back_date) {
+    args.push('--back-date', watch.back_date);
+  }
+
+  const res = await callFlyai(args);
+  const items = res?.data?.itemList || [];
+  if (!items.length) {
+    return {
+      status: 'empty',
+      error_msg: res?.message || '暂无票源',
+    };
+  }
+
+  const parsed = items.map(item => {
+    const price = parsePriceNumber(item.ticketPrice ?? item.adultPrice);
+    const journeys = (item.journeys || []).map(formatJourney);
+    return {
+      price,
+      seats: minSeatsOfItem(item),
+      flightNos: flightNumbersOfItem(item),
+      summary: journeys.join(' ｜ '),
+      outbound: journeys[0] || '',
+      inbound: journeys[1] || '',
+      tags: item.tags || [],
+      jumpUrl: item.jumpUrl || '',
+    };
+  }).filter(x => x.price !== null);
+
+  if (!parsed.length) {
+    return { status: 'empty', error_msg: '返回票价无法解析（请检查 FLYAI_API_KEY）' };
+  }
+
+  parsed.sort((a, b) => a.price - b.price);
+
+  // 如果用户指定了关注航班号（如 MF8334），优先盯该航班；同时把全场最低也存进 extra_info
+  let chosen = parsed[0];
+  let matchedByPreferred = false;
+  const pref = (watch.preferred_flight || '').trim().toUpperCase();
+  if (pref) {
+    const prefMatch = parsed.find(x => x.flightNos.some(no => no.includes(pref)));
+    if (prefMatch) {
+      chosen = prefMatch;
+      matchedByPreferred = true;
+    }
+  }
+
+  return {
+    status: 'ok',
+    price: chosen.price,
+    seats_left: chosen.seats,
+    matched_name: chosen.summary,
+    booking_url: chosen.jumpUrl,
+    extra_info: {
+      matched_preferred: matchedByPreferred,
+      overall_lowest_price: parsed[0].price,
+      overall_lowest_summary: parsed[0].summary,
+      top_options: parsed.slice(0, 5).map(o => ({
+        price: o.price,
+        seats: o.seats,
+        outbound: o.outbound,
+        inbound: o.inbound,
+        tags: o.tags,
+        jumpUrl: o.jumpUrl,
+      })),
+    },
+  };
+}
+
+export async function searchHotelsRaw({ dest_name, keywords, check_in, check_out }) {
+  const args = [
+    'search-hotel',
+    '--dest-name', dest_name || '巴厘岛',
+    '--check-in-date', check_in,
+    '--check-out-date', check_out,
+  ];
+  if (keywords) {
+    args.push('--key-words', keywords);
+  }
+  const res = await callFlyai(args);
+  const items = res?.data?.itemList || [];
+  return items.map(it => ({
+    name: it.name || '',
+    price: parsePriceNumber(it.price),
+    raw_price: it.price || '',
+    star: it.star || '',
+    address: it.address || '',
+    score: it.score || '',
+    detailUrl: it.detailUrl || '',
+    mainPic: it.mainPic || '',
+    shId: it.shId || '',
+  }));
+}
+
+export async function queryHotelWatch(watch) {
+  const items = await searchHotelsRaw({
+    dest_name: watch.dest_name,
+    keywords: watch.keywords || watch.name,
+    check_in: watch.check_in,
+    check_out: watch.check_out,
+  });
+
+  const valid = items.filter(it => it.price !== null);
+  if (!valid.length) {
+    return {
+      status: 'empty',
+      error_msg: items.length ? '酒店价格被隐藏（请检查 FLYAI_API_KEY）' : '未搜到匹配酒店或该日期无房',
+    };
+  }
+
+  const targetLower = watch.name.toLowerCase();
+  const exact = valid.find(it => it.name.toLowerCase().includes(targetLower) || targetLower.includes(it.name.toLowerCase()));
+  const chosen = exact || valid[0];
+
+  return {
+    status: 'ok',
+    price: chosen.price,
+    seats_left: null,
+    matched_name: chosen.name,
+    booking_url: chosen.detailUrl,
+    extra_info: {
+      exact_match: Boolean(exact),
+      star: chosen.star,
+      address: chosen.address,
+      score: chosen.score,
+      mainPic: chosen.mainPic,
+      alternatives: valid.slice(0, 4).map(h => ({
+        name: h.name,
+        price: h.price,
+        star: h.star,
+        detailUrl: h.detailUrl,
+      })),
+    },
+  };
+}

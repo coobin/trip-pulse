@@ -1,0 +1,14 @@
+services:
+  trip-pulse:
+    build: .
+    container_name: trip-pulse
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:8787"
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Shanghai
+      - DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data

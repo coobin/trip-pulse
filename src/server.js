@@ -1,0 +1,262 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import cron from 'node-cron';
+
+// 启动前加载本地 .env（如果存在且环境变量未预设）
+function loadDotEnv() {
+  const envPath = path.join(process.cwd(), '.env');
+  if (!fs.existsSync(envPath)) return;
+  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq === -1) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!process.env[key]) process.env[key] = val;
+  }
+}
+loadDotEnv();
+
+import {
+  getSettings,
+  saveSettings,
+  listFlightWatches,
+  createFlightWatch,
+  updateFlightWatch,
+  deleteFlightWatch,
+  listHotelWatches,
+  createHotelWatch,
+  updateHotelWatch,
+  deleteHotelWatch,
+  getWatchHistoryStats,
+  listRecords,
+  listAlertLogs,
+  exportRecordsCsv,
+  nowShanghaiISO,
+  DB_PATH,
+} from './db.js';
+import { ensureFlyaiConfig, searchHotelsRaw } from './flyai.js';
+import { sendBark } from './bark.js';
+import { runCheckAll, getMonitorState } from './monitor.js';
+
+const app = express();
+app.use(express.json());
+app.use(express.static(path.join(process.cwd(), 'public')));
+
+let scheduledTask = null;
+let activeCronExpr = null;
+
+function setupCron(expr) {
+  if (!cron.validate(expr)) {
+    throw new Error(`无效的 Cron 表达式：${expr}`);
+  }
+  if (scheduledTask) {
+    scheduledTask.stop();
+    scheduledTask = null;
+  }
+  activeCronExpr = expr;
+  scheduledTask = cron.schedule(
+    expr,
+    () => {
+      console.log(`[cron] ${nowShanghaiISO()} 触发定时查价 (${expr})`);
+      runCheckAll().catch(err => console.error('[cron] 查价异常:', err));
+    },
+    { timezone: 'Asia/Shanghai' }
+  );
+  console.log(`[cron] 定时任务已启动: "${expr}" (Asia/Shanghai)`);
+}
+
+function enrichWatch(type, w) {
+  const stats = getWatchHistoryStats(type, w.id);
+  const latestPrice = stats.latest_ok?.price ?? null;
+  const prevPrice = stats.prev_ok?.price ?? null;
+  const delta = latestPrice !== null && prevPrice !== null ? Number((latestPrice - prevPrice).toFixed(2)) : null;
+  let extra = {};
+  if (stats.latest_ok?.extra_info) {
+    try {
+      extra = JSON.parse(stats.latest_ok.extra_info);
+    } catch {
+      extra = {};
+    }
+  }
+  return {
+    ...w,
+    enabled: Boolean(w.enabled),
+    stats: {
+      total_checks: stats.total_checks,
+      ok_checks: stats.ok_checks,
+      min_price: stats.min_price,
+      max_price: stats.max_price,
+      latest_price: latestPrice,
+      prev_price: prevPrice,
+      delta,
+      latest_checked_at: stats.latest?.checked_at || null,
+      latest_status: stats.latest?.status || null,
+      latest_error: stats.latest?.error_msg || '',
+      latest_matched_name: stats.latest_ok?.matched_name || '',
+      latest_seats_left: stats.latest_ok?.seats_left ?? null,
+      latest_booking_url: stats.latest_ok?.booking_url || '',
+      extra,
+      series: stats.series,
+    },
+  };
+}
+
+// --- API Routes ---
+app.get('/api/overview', (req, res) => {
+  const settings = getSettings();
+  const flights = listFlightWatches().map(w => enrichWatch('flight', w));
+  const hotels = listHotelWatches().map(w => enrichWatch('hotel', w));
+  res.json({
+    server_time: nowShanghaiISO(),
+    cron_schedule: activeCronExpr,
+    flyai_key_configured: ensureFlyaiConfig(),
+    bark_configured: Boolean(settings.bark_url),
+    monitor: getMonitorState(),
+    flights,
+    hotels,
+  });
+});
+
+app.get('/api/records', (req, res) => {
+  const { watch_type, watch_id, limit } = req.query;
+  res.json({ records: listRecords({ watch_type, watch_id, limit }) });
+});
+
+app.get('/api/records.csv', (req, res) => {
+  const csv = exportRecordsCsv();
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="trip-pulse-history.csv"');
+  res.send(csv);
+});
+
+app.get('/api/alerts', (req, res) => {
+  res.json({ alerts: listAlertLogs(100) });
+});
+
+// Flights CRUD
+app.post('/api/flights', (req, res) => {
+  const { name, origin, destination, dep_date } = req.body || {};
+  if (!name || !origin || !destination || !dep_date) {
+    return res.status(400).json({ error: '名称、出发地、目的地、出发日期为必填项' });
+  }
+  const created = createFlightWatch(req.body);
+  res.status(201).json(enrichWatch('flight', created));
+});
+
+app.put('/api/flights/:id', (req, res) => {
+  const updated = updateFlightWatch(Number(req.params.id), req.body || {});
+  if (!updated) return res.status(404).json({ error: '未找到该机票监控项' });
+  res.json(enrichWatch('flight', updated));
+});
+
+app.delete('/api/flights/:id', (req, res) => {
+  deleteFlightWatch(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// Hotels CRUD + Live Preview
+app.post('/api/hotels/preview', async (req, res) => {
+  const { dest_name, keywords, check_in, check_out } = req.body || {};
+  if (!check_in || !check_out) {
+    return res.status(400).json({ error: '请先填写入住和离店日期' });
+  }
+  try {
+    const items = await searchHotelsRaw({
+      dest_name: dest_name || '巴厘岛',
+      keywords: keywords || '',
+      check_in,
+      check_out,
+    });
+    res.json({ items: items.slice(0, 10) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/hotels', (req, res) => {
+  const { name, check_in, check_out } = req.body || {};
+  if (!name || !check_in || !check_out) {
+    return res.status(400).json({ error: '酒店名称、入住日期、离店日期为必填项' });
+  }
+  const created = createHotelWatch(req.body);
+  res.status(201).json(enrichWatch('hotel', created));
+});
+
+app.put('/api/hotels/:id', (req, res) => {
+  const updated = updateHotelWatch(Number(req.params.id), req.body || {});
+  if (!updated) return res.status(404).json({ error: '未找到该酒店监控项' });
+  res.json(enrichWatch('hotel', updated));
+});
+
+app.delete('/api/hotels/:id', (req, res) => {
+  deleteHotelWatch(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// Settings
+app.get('/api/settings', (req, res) => {
+  res.json(getSettings());
+});
+
+app.put('/api/settings', (req, res) => {
+  const body = req.body || {};
+  if (body.cron_schedule && !cron.validate(String(body.cron_schedule).trim())) {
+    return res.status(400).json({ error: `无效的 Cron 表达式：${body.cron_schedule}` });
+  }
+  const saved = saveSettings(body);
+  if (saved.cron_schedule !== activeCronExpr) {
+    setupCron(saved.cron_schedule);
+  }
+  res.json(saved);
+});
+
+// Actions
+app.post('/api/run-now', async (req, res) => {
+  const { onlyType, onlyId } = req.body || {};
+  try {
+    const summary = await runCheckAll({ onlyType, onlyId });
+    res.json(summary);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/test-bark', async (req, res) => {
+  const settings = getSettings();
+  const barkUrl = req.body?.bark_url ?? settings.bark_url;
+  const r = await sendBark({
+    barkUrl,
+    title: '✈️ TripPulse · 测试推送',
+    body: `Bark 推送已打通！当前时间：${nowShanghaiISO()}\n后续机票或心仪酒店降价时，你会第一时间收到提醒。`,
+    group: req.body?.bark_group || settings.bark_group,
+    sound: req.body?.bark_sound || settings.bark_sound,
+  });
+  res.status(r.status === 'ok' ? 200 : 400).json(r);
+});
+
+// Boot
+const PORT = Number(process.env.PORT) || 8787;
+const settings = getSettings();
+ensureFlyaiConfig();
+setupCron(settings.cron_schedule);
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`[server] TripPulse 已启动: http://0.0.0.0:${PORT}`);
+  console.log(`[server] SQLite 数据文件: ${DB_PATH}`);
+
+  // 首次部署若还没有任何查询记录，启动 3 秒后自动跑一轮初始化记录
+  const existing = listRecords({ limit: 1 });
+  if (existing.length === 0) {
+    setTimeout(() => {
+      console.log('[server] 检测到首次启动无历史记录，自动执行首轮查价...');
+      runCheckAll().catch(err => console.error('[server] 首轮查价失败:', err));
+    }, 3000);
+  }
+});
