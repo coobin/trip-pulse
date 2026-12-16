@@ -183,13 +183,14 @@ const flightPicker = (() => {
     const label = compareOnly ? 'Google Flights' : q.source === 'ctrip' ? '携程' : '飞猪';
     box.innerHTML = `<p class="chosen">正在查询${label}${stage === 'back' ? '可搭配的返程' : '航班'}…</p>`;
     const start = Date.now();
+    let progress;
     const timer = setInterval(() => {
       const line = box.querySelector('.chosen');
       if (request !== version || !line) return;
       line.textContent =
-        '正在查询' +
+        (progress || '正在查询' +
         label +
-        (stage === 'back' ? '可搭配的返程' : '航班') +
+        (stage === 'back' ? '可搭配的返程' : '航班')) +
         '… 已等待 ' +
         Math.floor((Date.now() - start) / 1000) +
         ' 秒';
@@ -205,6 +206,7 @@ const flightPicker = (() => {
         }),
       });
       while (data.pending) {
+        progress = data.progress;
         await new Promise((resolve) => setTimeout(resolve, 1500));
         if (request !== version) return;
         data = await api('/api/flights/legs/' + data.pending);
@@ -235,6 +237,7 @@ const flightPicker = (() => {
     } catch (err) {
       if (request !== version) return;
       box.innerHTML = `<div class="quote-error">${esc(err.message)}
+        ${!compareOnly && q.source === 'ctrip' && /登录/.test(err.message) ? '<button type="button" class="btn btn-sm btn-outline" data-ctrip>管理携程登录</button>' : ''}
         ${stage === 'back' ? '<button type="button" class="btn btn-sm btn-outline" data-change>更换去程</button>' : ''}
         ${compareOnly ? '<button type="button" class="btn btn-sm btn-outline" data-exit>返回监控</button>' : ''}</div>`;
     } finally {
@@ -247,6 +250,7 @@ const flightPicker = (() => {
     const btn = e.target.closest('button');
     if (!btn || busy) return;
     const data = btn.dataset;
+    if ('ctrip' in data) return;
     if ('google' in data) return load('google', google[data.google].departureToken);
     if ('exit' in data) {
       if (choosing && outs.length) {

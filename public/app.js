@@ -393,7 +393,7 @@ async function loadRecords() {
 
 // Modals
 function openModal(id) { $('#' + id).classList.remove('hidden'); }
-function closeModal(id) { if (id==='flightModal') flightPicker.cancel(); $('#' + id).classList.add('hidden'); }
+function closeModal(id) { if (id==='flightModal') flightPicker.cancel(); if (id==='ctripModal') ctripAccount.close(); $('#' + id).classList.add('hidden'); }
 
 function openFlightModal(item = null) {
   const form = $('#flightForm');
@@ -446,6 +446,7 @@ async function openSettingsModal() {
   form.notify_on_target.checked = s.notify_on_target === 'true';
   form.notify_on_low_seats.checked = s.notify_on_low_seats === 'true';
   openModal('settingsModal');
+  ctripAccount.summary();
 }
 
 // Event Listeners

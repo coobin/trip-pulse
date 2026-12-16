@@ -1,4 +1,12 @@
-import { chromium } from 'playwright-core';
+import {
+  currentAccount,
+  openPage,
+  expireLogin,
+  refreshSession,
+  checkAccess,
+  verification,
+  timeout,
+} from './ctrip-session.js';
 import { resolveIata } from './serpapi.js';
 
 // 携程按城市搜索。精确机场代码仍允许用户直接填写。
@@ -80,14 +88,19 @@ export function parseCard(row, date, round) {
   };
 }
 
-async function readList(page, date, round, stage, wanted = []) {
+async function readList(page, date, round, stage, wanted = [], version) {
   const cards = page.locator(CARD);
   try {
     await page.waitForFunction(
       ({ selector, stage }) => {
         const text = document.body.innerText;
         const returning = text.includes('已选去程');
-        if (/未找到符合条件的航班|该日期暂无航班/.test(text)) return true;
+        if (
+          /暂无符合条件的航班|未找到符合条件的航班|该日期暂无航班|请完成安全验证|请拖动滑块|请登录后查询/.test(
+            text,
+          )
+        )
+          return true;
         return (
           (stage === 'back' ? returning : !returning) &&
           [...document.querySelectorAll(selector)].some(
@@ -100,9 +113,10 @@ async function readList(page, date, round, stage, wanted = []) {
       { selector: CARD, stage },
       { timeout: 45000, polling: 350 },
     );
-  } catch {
+  } catch (err) {
     const text = await page.locator('body').innerText();
-    if (/暂无符合条件的航班|未找到符合条件的航班|该日期暂无航班/.test(text)) return [];
+    checkAccess(text);
+    if (err.name === 'TimeoutError') throw Error(timeout);
     throw Error(unavailable);
   }
   // 携程滚动分批渲染。直接在页面内等列表增长，避免每次轮询都跨进程读取所有卡片。
@@ -120,7 +134,9 @@ async function readList(page, date, round, stage, wanted = []) {
             const nums = [...row.querySelectorAll('.flight-airline .plane-No')].map(
               (n) => n.textContent.trim().split(/\s/)[0],
             );
-            return nums.join('+') + '@' + row.querySelector('.depart-box .time')?.textContent.trim().slice(0, 5);
+            return (
+              nums.join('+') + '@' + row.querySelector('.depart-box .time')?.textContent.trim().slice(0, 5)
+            );
           });
           if (wanted.every((key) => visible.includes(key))) return;
         }
@@ -136,7 +152,13 @@ async function readList(page, date, round, stage, wanted = []) {
     },
     { selector: CARD, wanted },
   );
-  if (!(await cards.count())) return [];
+  if (!(await cards.count())) {
+    const text = await page.locator('body').innerText();
+    checkAccess(text);
+    if (/请登录后查询/.test(text)) throw expireLogin(version);
+    if (/暂无符合条件的航班|未找到符合条件的航班|该日期暂无航班/.test(text)) return [];
+    throw Error(unavailable);
+  }
   const rows = await cards.evaluateAll((nodes) =>
     nodes.map((node, index) => {
       const text = (s) => node.querySelector(s)?.textContent.trim() || '';
@@ -201,14 +223,62 @@ async function expandLeg(page, leg) {
   return card;
 }
 
-export async function browseCtrip(page, query, outKey, backKeys, previous) {
+// 携程会在要求登录时渲染“未找到航班”。接口只用于判定访问状态，报价仍来自可见卡片。
+export async function browseCtrip(
+  page,
+  query,
+  outKey,
+  backKeys,
+  previous,
+  version = currentAccount().version,
+) {
+  const responses = [];
+  let denied = false,
+    restricted = false;
+  const inspect = (response) => {
+    const url = new URL(response.url());
+    if (url.origin !== 'https://flights.ctrip.com' || !url.pathname.endsWith('/search/batchSearch')) return;
+    if ([403, 429, 432].includes(response.status())) restricted = true;
+    responses.push(
+      response
+        .json()
+        .then((body) => {
+          if (body?.data?.needUserLogin === true) denied = true;
+          if (body?.data?.needVerify === true || /安全验证|操作频繁/.test(body?.msg)) restricted = true;
+        })
+        .catch(() => {}),
+    );
+  };
+  page.on('response', inspect);
+  try {
+    const result = await readJourney(page, query, outKey, backKeys, previous, version);
+    if (!result.items.length && !result.message)
+      result.message = '携程当前未找到符合条件的航班，请更改日期或购票方式';
+    return result;
+  } finally {
+    page.off('response', inspect);
+    await Promise.all(responses);
+    if (denied || new URL(page.url()).hostname === 'passport.ctrip.com') throw expireLogin(version);
+    if (restricted) throw Error(verification);
+  }
+}
+
+async function readJourney(page, query, outKey, backKeys, previous, version) {
   const url = ctripUrl(query);
   const round = Boolean(query.back_date);
   let outs = previous;
   if (!outs) {
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 50000 });
-    if (!response?.ok()) throw Error('携程访问受限（HTTP ' + response?.status() + '），本次未取得报价');
-    outs = await readList(page, query.dep_date, round, round ? 'out' : 'single', outKey ? [outKey] : []);
+    checkAccess('', response?.status());
+    if (!response?.ok() || new URL(page.url()).hostname === 'passport.ctrip.com') throw Error(unavailable);
+    outs = await readList(
+      page,
+      query.dep_date,
+      round,
+      round ? 'out' : 'single',
+      outKey ? [outKey] : [],
+      version,
+    );
   }
   if (!outKey) return { items: outs, url };
   const out = structuredClone(outs.find((o) => o.key === outKey));
@@ -219,62 +289,77 @@ export async function browseCtrip(page, query, outKey, backKeys, previous) {
     .getByText('选为去程', { exact: true })
     .first()
     .evaluate((el) => el.click());
-  const items = await readList(page, query.back_date, true, 'back', backKeys);
+  const items = await readList(page, query.back_date, true, 'back', backKeys, version);
   const chosen = items.find((i) => backKeys?.includes(i.key));
   if (chosen) await expandLeg(page, chosen);
   return { items, out, url };
 }
 
 // 预览与巡检串行，短期内相同的请求共用一次浏览器访问。
-// 仅为交互式往返选票短暂保留一个匿名页面。定时查价必须重新搜索。
+// 仅为交互式往返选票短暂保留同一会话的页面。定时查价必须重新搜索。
 let lastPreview;
 let queue = Promise.resolve();
 const pending = new Map();
-export function searchCtrip(query, outKey, backKeys) {
-  const key = JSON.stringify([ctripUrl(query), outKey, backKeys]);
+export function clearPreview() {
+  if (!lastPreview) return;
+  clearTimeout(lastPreview.timer);
+  lastPreview.page
+    .context()
+    .close()
+    .catch(() => {});
+  lastPreview = null;
+}
+export function searchCtrip(query, outKey, backKeys, progress = () => {}) {
+  const key = JSON.stringify([currentAccount().version, ctripUrl(query), outKey, backKeys]);
   if (pending.has(key)) return pending.get(key);
   if (pending.size >= 8) throw Error('携程查询繁忙，请稍后再试');
+  progress('正在等待携程查询');
   const job = queue
     .then(async () => {
+      const { storage, version, expired } = currentAccount();
+      if (expired) throw expireLogin(version);
       const idle = lastPreview;
-      lastPreview = null;
-      const reuse = idle && outKey && !backKeys && idle.url === ctripUrl(query) && !idle.page.isClosed();
-      if (idle) {
+      const reuse =
+        idle &&
+        idle.version === version &&
+        outKey &&
+        !backKeys &&
+        idle.url === ctripUrl(query) &&
+        !idle.page.isClosed();
+      if (reuse) {
         clearTimeout(idle.timer);
-        if (!reuse) await idle.browser.close().catch(() => {});
-      }
-      const executablePath = process.env.CTRIP_BROWSER_PATH;
-      const browser = reuse
-        ? idle.browser
-        : await chromium
-            .launch({
-              ...(executablePath ? { executablePath } : { channel: 'chrome' }),
-              args: process.platform === 'linux' ? ['--disable-gpu', '--blink-settings=imagesEnabled=false'] : [],
-              headless: process.env.CTRIP_HEADLESS === 'true',
-            })
-            .catch(() => {
-              throw Error('携程浏览器启动失败，请检查 Chrome 安装和显示环境');
-            });
-      const timer = setTimeout(() => browser.close().catch(() => {}), 180000);
+        lastPreview = null;
+      } else clearPreview();
+      progress('正在打开携程页面');
+      const page = reuse ? idle.page : await openPage(storage);
+      const close = () =>
+        page
+          .context()
+          .close()
+          .catch(() => {});
+      const timer = setTimeout(close, 180000);
       try {
-        const page = reuse ? idle.page : await browser.newPage({ locale: 'zh-CN', reducedMotion: 'reduce' });
-        page.setDefaultTimeout(25000);
-        const result = await browseCtrip(page, query, outKey, backKeys, reuse ? idle.items : null);
+        progress(outKey && query.back_date ? '正在查询可搭配的返程' : '正在读取携程航班和报价');
+        const result = await browseCtrip(page, query, outKey, backKeys, reuse ? idle.items : null, version);
+        if (storage) await refreshSession(page, version);
+        if (currentAccount().version !== version) throw Error('携程登录状态已变化，请重新搜索');
         if (!outKey && query.back_date && result.items.length && process.platform === 'linux') {
-          const timer = setTimeout(() => {
-            if (lastPreview?.browser === browser) lastPreview = null;
-            browser.close().catch(() => {});
-          }, 90000);
-          lastPreview = { browser, page, items: result.items, url: result.url, timer };
+          lastPreview = {
+            page,
+            version,
+            items: result.items,
+            url: result.url,
+            timer: setTimeout(clearPreview, 90000),
+          };
         }
         return result;
       } catch (err) {
         if (/^携程/.test(err.message)) throw err;
-        if (err.name === 'TimeoutError') throw Error('携程页面加载超时，请稍后重试');
+        if (err.name === 'TimeoutError' || page.isClosed()) throw Error(timeout);
         throw Error(unavailable);
       } finally {
         clearTimeout(timer);
-        if (lastPreview?.browser !== browser) await browser.close();
+        if (lastPreview?.page !== page) await close();
       }
     })
     .finally(() => pending.delete(key));

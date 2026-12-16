@@ -230,6 +230,10 @@
         <h3>设置 &amp; Bark 推送</h3>
         <button class="icon-btn" data-close="settingsModal">✕</button>
       </div>
+      <div class="ctrip-account">
+        <div><strong>携程账号</strong><div id="ctripSummary" class="muted">正在读取状态…</div></div>
+        <button type="button" class="btn btn-sm btn-outline" data-ctrip>管理登录</button>
+      </div>
       <form id="settingsForm" class="form">
         <label>Bark 推送地址（App 里复制的个人链接）
           <div class="input-with-btn">
@@ -275,7 +279,30 @@
 
   <div class="toast hidden" id="toast"></div>
 
+  <div class="modal hidden" id="ctripModal" role="dialog" aria-modal="true" aria-labelledby="ctripHeading">
+    <div class="modal-backdrop" data-close="ctripModal"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="ctripHeading">携程账号</h3>
+        <button class="icon-btn" data-close="ctripModal" aria-label="关闭">✕</button>
+      </div>
+      <div id="ctripState" class="muted"></div>
+      <div id="ctripMessage" class="chosen" role="status"></div>
+      <div id="ctripScan" class="hidden">
+        <img id="ctripQR" alt="携程官方登录二维码" width="192" height="192" />
+        <div class="muted" id="ctripCountdown"></div>
+      </div>
+      <div class="ctrip-controls">
+        <button type="button" class="btn btn-primary" id="ctripStart">扫码登录</button>
+        <button type="button" class="btn btn-outline" id="ctripCheck">检查登录状态</button>
+        <button type="button" class="btn btn-danger" id="ctripLogout">退出登录</button>
+        <button type="button" class="btn btn-ghost hidden" id="ctripCancel">取消</button>
+      </div>
+      <div class="muted">扫码授权这台服务器使用携程账号查价。登录状态会保存在服务器，所有监控共用。仅在可信网络操作，请勿分享二维码。</div>
+    </div>
+  </div>
   <script src="/picker.js"></script>
   <script src="/app.js"></script>
+  <script src="/ctrip.js"></script>
 </body>
 </html>

@@ -45,7 +45,8 @@ import {
 } from './db.js';
 import { ensureFlyaiConfig, searchFlightsRaw, searchHotelsRaw } from './flyai.js';
 import { searchLegs, validateFlight } from './flights.js';
-import { ctripUrl } from './ctrip.js';
+import { accountAction, status as accountStatus } from './ctrip-session.js';
+import { ctripUrl, clearPreview } from './ctrip.js';
 import { searchGoogleFlights } from './serpapi.js';
 import { sendBark } from './bark.js';
 import { runCheckAll, getMonitorState } from './monitor.js';
@@ -150,13 +151,32 @@ app.get('/api/alerts', (req, res) => {
   res.json({ alerts: listAlertLogs(100) });
 });
 
+app.get('/api/ctrip/status', (req,res) => {
+  res.set('Cache-Control','no-store').json(accountStatus());
+});
+app.post('/api/ctrip/session', (req,res) => {
+  res.set('Cache-Control','no-store');
+  if (!req.is('application/json') || !req.get('Origin') ||
+      !['http://','https://'].some(scheme => req.get('Origin') === scheme + req.get('host'))) {
+    return res.status(403).json({error:'请从本机看板操作携程账号'});
+  }
+  const {action,token} = req.body || {};
+  try {
+    const result = accountAction(action,token);
+    if (action === 'logout') clearPreview();
+    res.json(result);
+  } catch (err) {
+    res.status(409).json({error:/^(携程|已有|无效)/.test(err.message) ? err.message : '携程会话读写失败'});
+  }
+});
+
 // 浏览器查价可能超过代理的单次请求超时。只在内存里短暂保留预览，巡检不读这里。
 const previews = new Map();
 app.get('/api/flights/legs/:id', (req, res) => {
   res.set('Cache-Control','no-store');
   const job = previews.get(req.params.id);
   if (!job) return res.status(404).json({error:'预览已过期，请重新搜索'});
-  if (!job.result) return res.status(202).json({pending:req.params.id});
+  if (!job.result) return res.status(202).json({pending:req.params.id, progress:job.progress});
   res.status(job.result.error ? 502 : 200).json(job.result);
 });
 
@@ -174,7 +194,7 @@ app.post('/api/flights/legs', async (req,res) => {
       const id = randomUUID();
       const job = {};
       previews.set(id,job);
-      searchLegs(q,out).then(result=>{job.result=result;}, err=>{job.result={error:err.message};})
+      searchLegs(q,out,undefined,progress => {job.progress = progress;}).then(result=>{job.result=result;}, err=>{job.result={error:err.message};})
         .finally(()=>setTimeout(()=>previews.delete(id),90000).unref());
       return res.status(202).json({pending:id});
     }

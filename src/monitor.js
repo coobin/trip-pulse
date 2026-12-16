@@ -13,6 +13,7 @@ import {
 } from './db.js';
 import { queryFlightWatch, platform } from './flights.js';
 import { queryHotelWatch } from './flyai.js';
+import { notifyExpired } from './ctrip-session.js';
 import { sendBark } from './bark.js';
 
 let running = false;
@@ -49,6 +50,15 @@ async function checkSingleFlight(watch, settings) {
     source:watch.source, revision:watch.revision, checked_at:checkedAt,
   });
 
+  if (watch.source === 'ctrip' && current.enabled && settings.bark_url) {
+    await notifyExpired(async () => {
+      const title = '携程登录已失效';
+      const body = '携程机票监控暂时无法获取报价，请在 TripPulse 设置中重新扫码登录。';
+      const sent = await sendBark({barkUrl:settings.bark_url, title, body, group:settings.bark_group, sound:settings.bark_sound});
+      insertAlertLog({watch_type:'ctrip',watch_id:0,title,body,bark_status:sent.status,response_text:sent.responseText});
+      return sent.status === 'ok';
+    });
+  }
   if (result.status !== 'ok' || result.price == null) {
     return { type: 'flight', id: watch.id, name: watch.name, status: result.status, error: result.error_msg };
   }

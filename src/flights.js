@@ -54,14 +54,14 @@ const lowestByKey = (legs) => {
 };
 
 // 输入同一去程，预览和定时巡检都只能选择该去程下可售的返程。
-export async function searchLegs(q, outKey, backKeys) {
+export async function searchLegs(q, outKey, backKeys, progress) {
   const round = Boolean(q.back_date);
   const split = round && q.combo_mode;
   const first = split ? { ...q, back_date: '' } : q;
   const ctrip = q.source === 'ctrip';
-  if (ctrip && !split) return searchCtrip(q, outKey, backKeys);
+  if (ctrip && !split) return searchCtrip(q, outKey, backKeys, progress);
 
-  const result = ctrip ? await searchCtrip(first, outKey) : await searchFlightsRaw(first);
+  const result = ctrip ? await searchCtrip(first, outKey, undefined, progress) : await searchFlightsRaw(first);
   const pairs = ctrip
     ? result.items.map((out) => ({ out }))
     : result.items
@@ -75,7 +75,7 @@ export async function searchLegs(q, outKey, backKeys) {
   if (!split) return { items: lowestByKey(match.map((p) => p.back)), out };
 
   const other = reverse(q);
-  const ret = ctrip ? await searchCtrip(other) : await searchFlightsRaw(other);
+  const ret = ctrip ? await searchCtrip(other, undefined, undefined, progress) : await searchFlightsRaw(other);
   const items = ctrip ? ret.items : lowestByKey(ret.items.map((i) => flyLeg(i, 0)));
   return { out, items, message: ret.message, backUrl: ret.url };
 }
