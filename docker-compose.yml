@@ -2,6 +2,8 @@ services:
   trip-pulse:
     build: .
     container_name: trip-pulse
+    init: true
+    shm_size: 512mb
     restart: unless-stopped
     ports:
       - "${PORT:-8787}:8787"

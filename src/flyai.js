@@ -130,6 +130,7 @@ function extractJourneysDetail(item) {
   return js.map((j, idx) => ({
     label: js.length > 1 ? (idx === 0 ? '去程' : '返程') : '行程',
     segments: (j.segments || []).map(s => ({
+      number: String(s.marketingTransportNo || '').trim().toUpperCase(),
       flightNo: `${s.marketingTransportName || ''}${s.marketingTransportNo || ''}`,
       depTime: (s.depDateTime || '').slice(5, 16),
       arrTime: (s.arrDateTime || '').slice(5, 16),
@@ -185,7 +186,7 @@ function pickFlight(parsed, preferredStr) {
     .filter(Boolean);
   if (prefTokens.length) {
     const prefMatch = parsed.find(x =>
-      prefTokens.every(tok => x.flightNos.some(no => no.includes(tok)))
+      prefTokens.every(tok => x.flightNos.some(no => no === tok))
     );
     return prefMatch ? { chosen: prefMatch, matched: true } : { chosen: null, matched: false };
   }

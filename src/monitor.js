@@ -11,7 +11,8 @@ import {
   markHotelAlerted,
   nowShanghaiISO,
 } from './db.js';
-import { queryFlightWatch, queryHotelWatch } from './flyai.js';
+import { queryFlightWatch, platform } from './flights.js';
+import { queryHotelWatch } from './flyai.js';
 import { sendBark } from './bark.js';
 
 let running = false;
@@ -31,42 +32,29 @@ function isCooldownExpired(lastAlertAt, cooldownHours) {
 }
 
 async function checkSingleFlight(watch, settings) {
-  const statsBefore = getWatchHistoryStats('flight', watch.id);
+  const statsBefore = getWatchHistoryStats('flight', watch.id, watch.revision);
   const checkedAt = nowShanghaiISO();
   let result;
-
   try {
     result = await queryFlightWatch(watch);
   } catch (err) {
-    insertPriceRecord({
-      watch_type: 'flight',
-      watch_id: watch.id,
-      watch_name: watch.name,
-      checked_at: checkedAt,
-      status: 'error',
-      error_msg: err.message,
-    });
-    return { type: 'flight', id: watch.id, name: watch.name, status: 'error', error: err.message };
+    result = {status:'error', error_msg:err.message};
   }
-
+  const current = getFlightWatch(watch.id);
+  if (!current || current.revision !== watch.revision) {
+    return {type:'flight', id:watch.id, status:'skipped', error:'监控条件已变更'};
+  }
   insertPriceRecord({
-    watch_type: 'flight',
-    watch_id: watch.id,
-    watch_name: watch.name,
-    checked_at: checkedAt,
-    price: result.price ?? null,
-    matched_name: result.matched_name || '',
-    seats_left: result.seats_left ?? null,
-    extra_info: result.extra_info || {},
-    booking_url: result.booking_url || '',
-    status: result.status,
-    error_msg: result.error_msg || '',
+    ...result, watch_type:'flight', watch_id:watch.id, watch_name:watch.name,
+    source:watch.source, revision:watch.revision, checked_at:checkedAt,
   });
 
-  if (result.status !== 'ok' || result.price === null) {
+  if (result.status !== 'ok' || result.price == null) {
     return { type: 'flight', id: watch.id, name: watch.name, status: result.status, error: result.error_msg };
   }
 
+  if (!current.enabled) return {type:'flight',id:watch.id,status:'ok',price:result.price,alerted:false};
+  watch = current;
   // 评估是否需要触发 Bark 低价/余票提醒
   const reasons = [];
   const cooldownH = Number(settings.alert_cooldown_hours) || 6;
@@ -100,10 +88,10 @@ async function checkSingleFlight(watch, settings) {
   if (reasons.length > 0) {
     const prev = statsBefore.latest_ok?.price;
     const diffStr = prev !== undefined ? `（较上次 ${result.price - prev >= 0 ? '+' : ''}¥${result.price - prev}）` : '';
-    const title = `✈️ ${watch.name} ¥${result.price}`;
+    const title = `✈️ ${platform(watch.source)} · ${watch.name} ¥${result.price}`;
     const body = [
       `触发原因：${reasons.join('、')}`,
-      `当前报价：¥${result.price}${diffStr}${result.seats_left !== null ? ` ｜ 余 ${result.seats_left} 张` : ''}`,
+      `${result.extra_info?.price_type || '当前报价'}：¥${result.price}${diffStr}${result.seats_left !== null ? ` ｜ 余 ${result.seats_left} 张` : ''}`,
       `航班：${result.matched_name}`,
     ].join('\n');
 
@@ -128,8 +116,10 @@ async function checkSingleFlight(watch, settings) {
       response_text: barkRes.responseText,
     });
 
-    markFlightAlerted(watch.id, result.price, result.seats_left);
-    alerted = true;
+    if (barkRes.status === 'ok' && getFlightWatch(watch.id)?.revision === watch.revision) {
+      markFlightAlerted(watch.id, result.price, result.seats_left);
+      alerted = true;
+    }
   }
 
   return {
@@ -229,8 +219,10 @@ async function checkSingleHotel(watch, settings) {
       response_text: barkRes.responseText,
     });
 
-    markHotelAlerted(watch.id, result.price);
-    alerted = true;
+    if (barkRes.status === 'ok') {
+      markHotelAlerted(watch.id, result.price);
+      alerted = true;
+    }
   }
 
   return {

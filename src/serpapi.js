@@ -68,7 +68,7 @@ function fmtTime(dt) {
   return String(dt).slice(5, 16);
 }
 
-export async function searchGoogleFlights({ apiKey, origin, destination, dep_date, back_date }) {
+export async function searchGoogleFlights({ apiKey, departureToken, origin, destination, dep_date, back_date }) {
   const key = (apiKey || process.env.SERPAPI_API_KEY || '').trim();
   if (!key) {
     throw new Error('未配置 SerpApi Key，请在右上角「设置」中填写（serpapi.com 可免费申请）');
@@ -94,6 +94,7 @@ export async function searchGoogleFlights({ apiKey, origin, destination, dep_dat
   });
   if (back_date) {
     params.set('return_date', back_date);
+    if (departureToken) params.set('departure_token', departureToken);
   }
 
   const res = await fetch(`https://serpapi.com/search.json?${params.toString()}`, {
@@ -126,11 +127,12 @@ export async function searchGoogleFlights({ apiKey, origin, destination, dep_dat
       return {
         price: it.price,
         flightNos,
+        departureToken:it.departure_token || '',
         duration: durStr,
         type: it.type || (back_date ? '往返' : '单程'),
         journeysDetail: [
           {
-            label: back_date ? `去程（Google Flights 往返总价 ¥${it.price}）` : '去程（Google Flights）',
+            label: departureToken ? '返程（往返总价）' : back_date ? `去程（Google Flights 往返总价 ¥${it.price}）` : '去程（Google Flights）',
             segments,
           },
         ],

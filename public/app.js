@@ -143,8 +143,9 @@ function renderOverview() {
   } else {
     $('#flightList').innerHTML = ov.flights.map(f => {
       const s = f.stats;
-      const hitTarget = f.target_price > 0 && s.latest_price !== null && s.latest_price <= f.target_price;
-      const lowSeats = f.low_seats_threshold > 0 && s.latest_seats_left !== null && s.latest_seats_left <= f.low_seats_threshold;
+      const fresh = s.latest_status === 'ok';
+      const hitTarget = fresh && f.target_price > 0 && s.latest_price !== null && s.latest_price <= f.target_price;
+      const lowSeats = fresh && f.low_seats_threshold > 0 && s.latest_seats_left !== null && s.latest_seats_left <= f.low_seats_threshold;
       const topOpts = (s.extra?.top_options || []).slice(0, 4);
       const topHtml = topOpts.length
         ? `<details class="options-details">
@@ -161,10 +162,10 @@ function renderOverview() {
         <article class="card ${f.enabled ? '' : 'paused'}">
           <div class="card-top">
             <div>
-              <h3 class="card-title">${esc(f.name)}</h3>
+              <h3 class="card-title"><span class="tag channel">${f.source === 'ctrip' ? '携程' : '飞猪'}</span> ${esc(f.name)}</h3>
               <div class="card-meta">
                 ${esc(f.origin)} → ${esc(f.destination)} · ${esc(f.dep_date)}${f.back_date ? ` ~ ${esc(f.back_date)}` : '（单程）'}
-                ${f.combo_mode
+                ${f.selection ? ` · 去 ${esc(f.selection.out.replace('@',' '))}${f.selection.backs.length ? ' · 返 '+esc(f.selection.backs.map(k=>k.replace('@',' ')).join(' / ')) : ''}` : f.combo_mode
                   ? `${f.preferred_flight ? ` · 去 ${esc(f.preferred_flight)}` : ''}${f.preferred_back_flight ? ` / 返 ${esc(f.preferred_back_flight)}` : ''}`
                   : (f.preferred_flight ? ` · 盯 ${esc(f.preferred_flight)}` : '')}
               </div>
@@ -179,10 +180,10 @@ function renderOverview() {
 
           <div class="price-row">
             <div>
-              <span class="price-big">${fmtPrice(s.latest_price)}</span>
-              <span class="price-unit">${f.back_date ? '往返' : '单程'}</span>
+              <span class="price-big">${fmtPrice(fresh ? s.latest_price : null)}</span>
+              <span class="price-unit">${f.combo_mode ? '两张单程合计' : f.back_date ? esc(s.extra?.price_type || '往返') : '单程'}${f.source === 'ctrip' && fresh ? '起' : ''}</span>
             </div>
-            ${renderDelta(s.delta)}
+            ${fresh ? renderDelta(s.delta) : '<span class="tag warn">'+(s.latest_status==='empty'?'未匹配':s.latest_status?'查价异常':'待查价')+'</span>'}
           </div>
 
           <div class="kpi-strip">
@@ -196,24 +197,27 @@ function renderOverview() {
             </div>
             <div>
               <div class="kpi-label">余票 / 已查</div>
-              <div class="kpi-val">${s.latest_seats_left !== null ? `${s.latest_seats_left} 张` : '--'} · ${s.total_checks}次</div>
+              <div class="kpi-val">${fresh && s.latest_seats_left !== null ? `${s.latest_seats_left} 张` : '--'} · ${s.total_checks}次</div>
             </div>
           </div>
 
-          ${s.extra?.journeys?.length
+          ${!fresh && s.latest_error ? `<div class="quote-error">${esc(s.latest_error)}${s.latest_ok_at ? `<br>上次成功 · ${esc(s.latest_ok_at)}　${fmtPrice(s.latest_price)}` : ''}</div>` : ''}
+          ${fresh && s.extra?.journeys?.length
             ? `<div class="matched-box seg-box">${renderFlightSegments(s.extra.journeys)}</div>`
-            : (s.latest_matched_name
+            : (fresh && s.latest_matched_name
               ? `<div class="matched-box">${esc(s.latest_matched_name)}</div>`
-              : (s.latest_error ? `<div class="matched-box" style="border-left-color:#c43d3d">${esc(s.latest_error)}</div>` : ''))}
+              : '')}
 
           ${renderSvgChart(s.series, f.target_price)}
-          ${topHtml}
+          ${fresh ? topHtml : ''}
 
           <div class="card-foot">
             <span class="muted">${s.latest_checked_at ? `更新：${s.latest_checked_at.slice(5, 16)}` : '等待首次查价'}</span>
             <div class="card-actions">
-              ${s.latest_booking_url ? `<a class="btn btn-sm btn-primary" href="${esc(s.latest_booking_url)}" target="_blank" rel="noopener">${s.extra?.back_booking_url ? '去程预订' : '去预订'}</a>` : ''}
-              ${s.extra?.back_booking_url ? `<a class="btn btn-sm btn-outline" href="${esc(s.extra.back_booking_url)}" target="_blank" rel="noopener">返程预订</a>` : ''}
+              ${f.ctrip_url && (!fresh || !f.combo_mode || f.source !== 'ctrip') ? `<a class="btn btn-sm btn-outline" href="${esc(f.ctrip_url)}" target="_blank" rel="noopener">携程核价</a>` : ''}
+              ${fresh && (f.source !== 'ctrip' || f.combo_mode) && s.latest_booking_url ? `<a class="btn btn-sm btn-primary" href="${esc(s.latest_booking_url)}" target="_blank" rel="noopener">${s.extra?.back_booking_url ? '去程预订' : '去预订'}</a>` : ''}
+              ${fresh && s.extra?.back_booking_url ? `<a class="btn btn-sm btn-outline" href="${esc(s.extra.back_booking_url)}" target="_blank" rel="noopener">返程预订</a>` : ''}
+              ${f.source !== 'ctrip' ? `<button class="btn btn-sm btn-outline" data-copy-ctrip="${f.id}">添加携程监控</button>` : ''}
               <button class="btn btn-sm btn-ghost" data-run-type="flight" data-run-id="${f.id}">查一次</button>
               <button class="btn btn-sm btn-ghost" data-edit-flight="${f.id}">编辑</button>
               <button class="btn btn-sm btn-danger" data-del-flight="${f.id}">删</button>
@@ -298,7 +302,7 @@ function renderOverview() {
   const sel = $('#filterWatch');
   const curVal = sel.value;
   const opts = ['<option value="">全部监控项</option>'];
-  ov.flights.forEach(f => opts.push(`<option value="flight:${f.id}">✈️ ${esc(f.name)}</option>`));
+  ov.flights.forEach(f => opts.push(`<option value="flight:${f.id}">✈️ ${f.source==='ctrip'?'携程':'飞猪'} · ${esc(f.name)}</option>`));
   ov.hotels.forEach(h => opts.push(`<option value="hotel:${h.id}">🏨 ${esc(h.name)}</option>`));
   sel.innerHTML = opts.join('');
   sel.value = curVal;
@@ -313,7 +317,7 @@ function renderRecords() {
   const collapsed = [];
   const lastByWatch = new Map();
   for (const r of rows) {
-    const watchKey = `${r.watch_type}:${r.watch_id}`;
+    const watchKey = `${r.watch_type}:${r.watch_id}:${r.revision}`;
     const sig = `${r.price ?? ''}|${r.matched_name || ''}|${r.seats_left ?? ''}|${r.status || ''}|${r.error_msg || ''}`;
     const prev = lastByWatch.get(watchKey);
     if (prev && prev._sig === sig) {
@@ -328,7 +332,7 @@ function renderRecords() {
     <tr>
       <td class="num">${esc(r.checked_at)}${r._count > 1 ? `<div class="muted" style="font-size:11px;">连续 ${r._count} 次无变化</div>` : ''}</td>
       <td>${r.watch_type === 'flight' ? '<span class="tag">机票</span>' : '<span class="tag good">酒店</span>'}</td>
-      <td>${esc(r.watch_name)}</td>
+      <td>${r.source==='ctrip'?'携程':'飞猪'} · ${esc(r.watch_name)}</td>
       <td class="num">${fmtPrice(r.price)}</td>
       <td class="wrap">${esc(r.matched_name || r.error_msg || '--')}</td>
       <td class="num">${r.seats_left !== null && r.seats_left !== undefined ? r.seats_left : '--'}</td>
@@ -389,41 +393,25 @@ async function loadRecords() {
 
 // Modals
 function openModal(id) { $('#' + id).classList.remove('hidden'); }
-function closeModal(id) { $('#' + id).classList.add('hidden'); }
-
-function syncComboUI() {
-  const form = $('#flightForm');
-  const isCombo = form.combo_mode.checked;
-  $('#comboBackWrap').classList.toggle('hidden', !isCombo);
-  $('#preferredFlightLabel').textContent = isCombo
-    ? '去程航班号（可选，点右侧「搜去程」从去程单程列表中点选）'
-    : '重点航班号（可选，点右侧「搜索航班」可直接从飞猪实时列表中点选）';
-  $('#btnPreviewFlight').textContent = isCombo ? '🔍 搜去程' : '🔍 搜索航班';
-}
+function closeModal(id) { if (id==='flightModal') flightPicker.cancel(); $('#' + id).classList.add('hidden'); }
 
 function openFlightModal(item = null) {
   const form = $('#flightForm');
   form.reset();
-  delete form.dataset.outPrice;
-  delete form.dataset.inPrice;
-  $('#flightPreviewBox').classList.add('hidden');
-  $('#flightPreviewBox').innerHTML = '';
-  $('#flightBackPreviewBox').classList.add('hidden');
-  $('#flightBackPreviewBox').innerHTML = '';
   $('#flightModalTitle').textContent = item ? '编辑机票监控' : '添加机票监控';
   form.id.value = item?.id || '';
   form.name.value = item?.name || '';
   form.origin.value = item?.origin || '长沙';
   form.destination.value = item?.destination || '巴厘岛';
   form.dep_date.value = item?.dep_date || '2027-04-10';
-  form.back_date.value = item?.back_date || '2027-04-18';
-  form.combo_mode.checked = Boolean(item?.combo_mode);
+  form.back_date.value = item?.back_date ?? '2027-04-18';
+
   form.preferred_flight.value = item?.preferred_flight || '';
   form.preferred_back_flight.value = item?.preferred_back_flight || '';
   form.target_price.value = item?.target_price ?? 2200;
   form.low_seats_threshold.value = item?.low_seats_threshold ?? 3;
   form.enabled.checked = item ? Boolean(item.enabled) : true;
-  syncComboUI();
+  flightPicker.init(item);
   openModal('flightModal');
 }
 
@@ -470,11 +458,11 @@ document.addEventListener('click', async e => {
     btn.disabled = true;
     btn.textContent = '查价中…';
     try {
-      await api('/api/run-now', {
+      const run = await api('/api/run-now', {
         method: 'POST',
         body: JSON.stringify({ onlyType: btn.dataset.runType, onlyId: Number(btn.dataset.runId) }),
       });
-      showToast('查价完成，已记录本次价格');
+      showToast(run.skipped ? run.message : run.results?.[0]?.error || '查价完成，已记录本次结果');
       await refreshAll();
     } catch (err) {
       showToast('查价失败：' + err.message);
@@ -485,6 +473,21 @@ document.addEventListener('click', async e => {
     return;
   }
 
+  if (e.target.dataset?.copyCtrip) {
+    const f = state.overview.flights.find(x => x.id === Number(e.target.dataset.copyCtrip));
+    if (f) {
+      openFlightModal();
+      const form = $('#flightForm');
+      for (const key of ['origin','destination','dep_date','back_date','target_price','low_seats_threshold']) {
+        form.elements[key].value = f[key];
+      }
+      form.trip.value = f.combo_mode ? 'split' : f.back_date ? 'round' : 'single';
+      form.trip.dispatchEvent(new Event('input'));
+      form.target_price.dispatchEvent(new Event('input'));
+      $('#btnPreviewFlight').click();
+    }
+    return;
+  }
   if (e.target.dataset?.editFlight) {
     const f = state.overview.flights.find(x => x.id === Number(e.target.dataset.editFlight));
     if (f) openFlightModal(f);
@@ -573,170 +576,6 @@ $('#btnOpenSettings').addEventListener('click', () => openSettingsModal());
 $('#filterType').addEventListener('change', () => { $('#filterWatch').value = ''; loadRecords(); });
 $('#filterWatch').addEventListener('change', () => loadRecords());
 
-$('#comboModeToggle').addEventListener('change', () => {
-  syncComboUI();
-  $('#flightPreviewBox').classList.add('hidden');
-  $('#flightBackPreviewBox').classList.add('hidden');
-});
-
-async function runFlightPreview({ mode, box, btn }) {
-  const form = $('#flightForm');
-  const isCombo = form.combo_mode.checked;
-  const rawOrigin = form.origin.value.trim();
-  const rawDest = form.destination.value.trim();
-  const depDate = form.dep_date.value;
-  const backDate = form.back_date.value;
-
-  let origin = rawOrigin;
-  let destination = rawDest;
-  let dep_date = depDate;
-  let back_date = isCombo ? '' : backDate;
-
-  if (mode === 'back') {
-    if (!rawOrigin || !rawDest || !backDate) {
-      showToast('请先填写出发城市、目的城市和返程日期');
-      return;
-    }
-    origin = rawDest;
-    destination = rawOrigin;
-    dep_date = backDate;
-    back_date = '';
-  } else if (!origin || !destination || !dep_date) {
-    showToast('请先填写出发城市、目的城市和去程日期');
-    return;
-  }
-
-  const origText = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '搜索中…';
-  box.classList.remove('hidden');
-  box.innerHTML = `<div class="muted" style="padding:8px;">正在实时查询飞猪航班…</div>`;
-  try {
-    const res = await api('/api/flights/preview', {
-      method: 'POST',
-      body: JSON.stringify({ origin, destination, dep_date, back_date }),
-    });
-    if (!res.items?.length) {
-      box.innerHTML = `<div class="muted" style="padding:8px;">${esc(res.message || '未查到可用航班，请检查城市名称或日期。')}</div>`;
-      return;
-    }
-    box.innerHTML = res.items.map((it, idx) => {
-      const flightTag = it.flightNos?.length ? it.flightNos.join('+') : '';
-      const seatsStr = it.seats !== null && it.seats !== undefined ? `余 ${it.seats} 张` : '';
-      const tagStr = (it.tags || []).slice(0, 3).join(' · ');
-      const segHtml = it.journeysDetail?.length
-        ? renderFlightSegments(it.journeysDetail)
-        : `<strong>${esc(it.outbound || it.summary)}</strong>${it.inbound ? `<div class="muted">返：${esc(it.inbound)}</div>` : ''}`;
-      return `
-      <div class="preview-item" data-pick-idx="${idx}">
-        <div style="flex:1;min-width:0;">
-          ${segHtml}
-          <div class="muted">${esc([flightTag, seatsStr, tagStr].filter(Boolean).join(' ｜ '))}</div>
-        </div>
-        <div class="num" style="color:var(--primary);white-space:nowrap;">¥${it.price}</div>
-      </div>
-    `;
-    }).join('');
-    box.querySelectorAll('.preview-item').forEach(el => {
-      el.addEventListener('click', () => {
-        const picked = res.items[Number(el.dataset.pickIdx)];
-        const uniqueNos = [...new Set(picked.flightNos || [])];
-        const flightStr = uniqueNos.join('+');
-        if (mode === 'back') {
-          form.preferred_back_flight.value = flightStr;
-          if (picked.price) form.dataset.inPrice = String(picked.price);
-        } else {
-          form.preferred_flight.value = flightStr;
-          if (picked.price) form.dataset.outPrice = String(picked.price);
-        }
-        if (isCombo) {
-          const outP = Number(form.dataset.outPrice || 0);
-          const inP = Number(form.dataset.inPrice || 0);
-          const sumP = outP + inP;
-          if (sumP > 0) {
-            form.target_price.value = Math.max(100, Math.floor((sumP * 0.9) / 10) * 10);
-          }
-          if (!form.name.value.trim()) {
-            form.name.value = `${rawOrigin} ↔ ${rawDest}（自由组合）`;
-          }
-        } else {
-          if (!form.name.value.trim()) {
-            const arrow = backDate ? '↔' : '→';
-            form.name.value = `${rawOrigin} ${arrow} ${rawDest}${flightStr ? ` (${flightStr})` : ''}`;
-          }
-          if (picked.price) {
-            form.target_price.value = Math.max(100, Math.floor((picked.price * 0.9) / 10) * 10);
-          }
-        }
-        box.classList.add('hidden');
-        showToast(`已选中${mode === 'back' ? '返程' : (isCombo ? '去程' : '')} ${flightStr || '该航班'}（¥${picked.price}）`);
-      });
-    });
-  } catch (err) {
-    box.innerHTML = `<div class="muted" style="padding:8px;color:var(--danger)">搜索失败：${esc(err.message)}</div>`;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = origText;
-  }
-}
-
-$('#btnPreviewFlight').addEventListener('click', () =>
-  runFlightPreview({ mode: 'out', box: $('#flightPreviewBox'), btn: $('#btnPreviewFlight') })
-);
-$('#btnPreviewBackFlight').addEventListener('click', () =>
-  runFlightPreview({ mode: 'back', box: $('#flightBackPreviewBox'), btn: $('#btnPreviewBackFlight') })
-);
-
-$('#btnCompareGoogle').addEventListener('click', async () => {
-  const form = $('#flightForm');
-  const box = $('#flightPreviewBox');
-  const btn = $('#btnCompareGoogle');
-  const origin = form.origin.value.trim();
-  const destination = form.destination.value.trim();
-  const dep_date = form.dep_date.value;
-  const back_date = form.combo_mode.checked ? '' : form.back_date.value;
-  if (!origin || !destination || !dep_date) {
-    showToast('请先填写出发城市、目的城市和去程日期');
-    return;
-  }
-  btn.disabled = true;
-  btn.textContent = '比价中…';
-  box.classList.remove('hidden');
-  box.innerHTML = `<div class="muted" style="padding:8px;">正在查询 Google Flights 国际比价…</div>`;
-  try {
-    const res = await api('/api/flights/compare', {
-      method: 'POST',
-      body: JSON.stringify({ origin, destination, dep_date, back_date }),
-    });
-    if (!res.items?.length) {
-      box.innerHTML = `<div class="muted" style="padding:8px;">Google Flights 未查到该日期航班（${esc(res.depId)} → ${esc(res.arrId)}）。</div>`;
-      return;
-    }
-    const header = `<div class="muted" style="padding:4px 8px;display:flex;justify-content:space-between;align-items:center;">
-      <span>🌐 Google Flights（${esc(res.depId)} → ${esc(res.arrId)}，币种 CNY）</span>
-      ${res.searchUrl ? `<a href="${esc(res.searchUrl)}" target="_blank" rel="noopener">打开 Google Flights ↗</a>` : ''}
-    </div>`;
-    box.innerHTML = header + res.items.map(it => {
-      const flightTag = it.flightNos?.length ? it.flightNos.join('+') : '';
-      const segHtml = it.journeysDetail?.length ? renderFlightSegments(it.journeysDetail) : '';
-      return `
-        <div class="preview-item" style="cursor:default;">
-          <div style="flex:1;min-width:0;">
-            ${segHtml}
-            <div class="muted">${esc([flightTag, it.duration].filter(Boolean).join(' ｜ '))}</div>
-          </div>
-          <div class="num" style="color:var(--primary);white-space:nowrap;">¥${it.price}</div>
-        </div>
-      `;
-    }).join('');
-  } catch (err) {
-    box.innerHTML = `<div class="muted" style="padding:8px;color:var(--danger)">比价失败：${esc(err.message)}</div>`;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '🌐 国际比价';
-  }
-});
-
 $('#btnPreviewHotel').addEventListener('click', async () => {
   const form = $('#hotelForm');
   const box = $('#hotelPreviewBox');
@@ -791,20 +630,16 @@ $('#btnPreviewHotel').addEventListener('click', async () => {
 $('#flightForm').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
+  const fields = flightPicker.payload();
+  if (!fields) return;
   const payload = {
-    name: f.name.value,
-    origin: f.origin.value,
-    destination: f.destination.value,
-    dep_date: f.dep_date.value,
-    back_date: f.back_date.value,
-    combo_mode: f.combo_mode.checked,
-    preferred_flight: f.preferred_flight.value,
-    preferred_back_flight: f.preferred_back_flight.value,
+    ...fields, name: f.name.value.trim() || fields.origin + (fields.back_date ? ' ↔ ' : ' → ') + fields.destination,
     target_price: Number(f.target_price.value) || 0,
     low_seats_threshold: Number(f.low_seats_threshold.value) || 0,
     enabled: f.enabled.checked,
   };
   try {
+    f.querySelector('[type=submit]').disabled = true;
     if (f.id.value) {
       await api(`/api/flights/${f.id.value}`, { method: 'PUT', body: JSON.stringify(payload) });
     } else {
@@ -812,11 +647,22 @@ $('#flightForm').addEventListener('submit', async e => {
     }
     closeModal('flightModal');
     showToast('机票监控已保存');
+    if (!f.id.value && payload.enabled) pollFirstCheck();
     await refreshAll();
   } catch (err) {
     showToast('保存失败：' + err.message);
+  } finally {
+    f.querySelector('[type=submit]').disabled = false;
   }
 });
+
+async function pollFirstCheck() {
+  for (let i=0; i<60; i++) {
+    await new Promise(resolve => setTimeout(resolve,3000));
+    await refreshAll();
+    if (!state.overview?.monitor.running) break;
+  }
+}
 
 $('#hotelForm').addEventListener('submit', async e => {
   e.preventDefault();

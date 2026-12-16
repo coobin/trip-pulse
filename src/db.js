@@ -89,6 +89,22 @@ if (!flightCols.includes('preferred_back_flight')) {
   db.exec("ALTER TABLE flight_watches ADD COLUMN preferred_back_flight TEXT DEFAULT ''");
 }
 
+// 旧监控和旧报价全部来源于飞猪。改选行程后保存旧历史，分开统计。
+for (const table of ['flight_watches','price_records']) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(c=>c.name);
+  if (!columns.includes('source')) db.exec(`ALTER TABLE ${table} ADD COLUMN source TEXT NOT NULL DEFAULT 'flyai'`);
+  if (!columns.includes('revision')) db.exec(`ALTER TABLE ${table} ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`);
+}
+if (!flightCols.includes('selection_json')) {
+  db.exec("ALTER TABLE flight_watches ADD COLUMN selection_json TEXT DEFAULT ''");
+}
+
+function flightRow(row) {
+  if (!row) return row;
+  const {selection_json, ...rest} = row;
+  return {...rest, selection:selection_json ? JSON.parse(selection_json) : null};
+}
+
 export function nowShanghaiISO() {
   const now = new Date();
   const parts = new Intl.DateTimeFormat('sv-SE', {
@@ -174,18 +190,18 @@ export function saveSettings(patch) {
 
 // --- Flights ---
 export function listFlightWatches() {
-  return db.prepare('SELECT * FROM flight_watches ORDER BY id ASC').all();
+  return db.prepare('SELECT * FROM flight_watches ORDER BY id ASC').all().map(flightRow);
 }
 
 export function getFlightWatch(id) {
-  return db.prepare('SELECT * FROM flight_watches WHERE id = ?').get(id);
+  return flightRow(db.prepare('SELECT * FROM flight_watches WHERE id = ?').get(id));
 }
 
 export function createFlightWatch(data) {
   const res = db.prepare(`
     INSERT INTO flight_watches
-      (name, origin, destination, dep_date, back_date, preferred_flight, combo_mode, preferred_back_flight, target_price, low_seats_threshold, enabled, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (name, origin, destination, dep_date, back_date, preferred_flight, combo_mode, preferred_back_flight, target_price, low_seats_threshold, enabled, created_at, source, selection_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     data.name.trim(),
     data.origin.trim(),
@@ -196,9 +212,9 @@ export function createFlightWatch(data) {
     data.combo_mode ? 1 : 0,
     (data.preferred_back_flight || '').trim().toUpperCase(),
     Number(data.target_price) || 0,
-    Number(data.low_seats_threshold) || 3,
+    Number(data.low_seats_threshold ?? 3) || 0,
     data.enabled === false ? 0 : 1,
-    nowShanghaiISO()
+    nowShanghaiISO(), data.source || 'flyai', data.selection ? JSON.stringify(data.selection) : ''
   );
   return getFlightWatch(res.lastInsertRowid);
 }
@@ -206,11 +222,17 @@ export function createFlightWatch(data) {
 export function updateFlightWatch(id, data) {
   const cur = getFlightWatch(id);
   if (!cur) return null;
+  const next = {...cur, ...data};
+  const selection = next.selection ? JSON.stringify(next.selection) : '';
+  const changed = ['origin','destination','dep_date','back_date','preferred_flight','preferred_back_flight']
+    .some(k=>next[k] !== cur[k]) || Boolean(next.combo_mode)!==Boolean(cur.combo_mode) ||
+    JSON.stringify(next.selection)!==JSON.stringify(cur.selection);
   db.prepare(`
     UPDATE flight_watches SET
       name = ?, origin = ?, destination = ?, dep_date = ?, back_date = ?,
       preferred_flight = ?, combo_mode = ?, preferred_back_flight = ?,
-      target_price = ?, low_seats_threshold = ?, enabled = ?
+      target_price = ?, low_seats_threshold = ?, enabled = ?, selection_json = ?, revision = ?,
+      last_alert_at = ?, last_alert_price = ?, last_alert_seats = ?
     WHERE id = ?
   `).run(
     (data.name ?? cur.name).trim(),
@@ -224,7 +246,8 @@ export function updateFlightWatch(id, data) {
     data.target_price !== undefined ? Number(data.target_price) || 0 : cur.target_price,
     data.low_seats_threshold !== undefined ? Number(data.low_seats_threshold) || 0 : cur.low_seats_threshold,
     data.enabled !== undefined ? (data.enabled ? 1 : 0) : cur.enabled,
-    id
+    selection, cur.revision + Number(changed), changed ? null : cur.last_alert_at,
+    changed ? null : cur.last_alert_price, changed ? null : cur.last_alert_seats, id
   );
   return getFlightWatch(id);
 }
@@ -306,8 +329,8 @@ export function markHotelAlerted(id, price) {
 export function insertPriceRecord(rec) {
   const res = db.prepare(`
     INSERT INTO price_records
-      (watch_type, watch_id, watch_name, checked_at, price, matched_name, seats_left, extra_info, booking_url, status, error_msg)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (watch_type, watch_id, watch_name, checked_at, price, matched_name, seats_left, extra_info, booking_url, status, error_msg, source, revision)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     rec.watch_type,
     rec.watch_id,
@@ -319,12 +342,12 @@ export function insertPriceRecord(rec) {
     typeof rec.extra_info === 'string' ? rec.extra_info : JSON.stringify(rec.extra_info || {}),
     rec.booking_url || '',
     rec.status || 'ok',
-    rec.error_msg || ''
+    rec.error_msg || '', rec.source || 'flyai', rec.revision || 0
   );
   return res.lastInsertRowid;
 }
 
-export function getWatchHistoryStats(watchType, watchId) {
+export function getWatchHistoryStats(watchType, watchId, revision = 0) {
   const agg = db.prepare(`
     SELECT
       COUNT(*) AS total_checks,
@@ -332,32 +355,32 @@ export function getWatchHistoryStats(watchType, watchId) {
       MIN(CASE WHEN status = 'ok' AND price IS NOT NULL THEN price END) AS min_price,
       MAX(CASE WHEN status = 'ok' AND price IS NOT NULL THEN price END) AS max_price
     FROM price_records
-    WHERE watch_type = ? AND watch_id = ?
-  `).get(watchType, watchId);
+    WHERE watch_type = ? AND watch_id = ? AND revision = ?
+  `).get(watchType, watchId, revision);
 
   const recentOk = db.prepare(`
     SELECT id, checked_at, price, matched_name, seats_left, extra_info, booking_url
     FROM price_records
-    WHERE watch_type = ? AND watch_id = ? AND status = 'ok' AND price IS NOT NULL
+    WHERE watch_type = ? AND watch_id = ? AND revision = ? AND status = 'ok' AND price IS NOT NULL
     ORDER BY id DESC
     LIMIT 2
-  `).all(watchType, watchId);
+  `).all(watchType, watchId, revision);
 
   const latestAny = db.prepare(`
     SELECT id, checked_at, price, matched_name, seats_left, extra_info, booking_url, status, error_msg
     FROM price_records
-    WHERE watch_type = ? AND watch_id = ?
+    WHERE watch_type = ? AND watch_id = ? AND revision = ?
     ORDER BY id DESC
     LIMIT 1
-  `).get(watchType, watchId);
+  `).get(watchType, watchId, revision);
 
   const series = db.prepare(`
     SELECT checked_at, price, seats_left
     FROM price_records
-    WHERE watch_type = ? AND watch_id = ? AND status = 'ok' AND price IS NOT NULL
+    WHERE watch_type = ? AND watch_id = ? AND revision = ? AND status = 'ok' AND price IS NOT NULL
     ORDER BY id DESC
     LIMIT 120
-  `).all(watchType, watchId).reverse();
+  `).all(watchType, watchId, revision).reverse();
 
   return {
     total_checks: agg.total_checks || 0,
@@ -414,7 +437,7 @@ export function listAlertLogs(limit = 50) {
 
 export function exportRecordsCsv() {
   const rows = db.prepare('SELECT * FROM price_records ORDER BY id DESC').all();
-  const headers = ['ID', '类型', '监控项', '查询时间', '价格(CNY)', '匹配航班/酒店', '余票', '状态', '错误信息', '预订链接'];
+  const headers = ['ID', '类型', '平台', '监控项', '查询时间', '价格(CNY)', '匹配航班/酒店', '余票', '状态', '错误信息', '预订链接'];
   const esc = v => {
     const s = v === null || v === undefined ? '' : String(v);
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -424,6 +447,7 @@ export function exportRecordsCsv() {
     lines.push([
       r.id,
       r.watch_type === 'flight' ? '机票' : '酒店',
+      r.source === 'ctrip' ? '携程' : '飞猪',
       r.watch_name,
       r.checked_at,
       r.price ?? '',

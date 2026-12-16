@@ -33,7 +33,7 @@
       <div class="section-head">
         <div>
           <h2>✈️ 机票监控</h2>
-          <p class="muted">每轮查价自动记录实时票价与余票，跌破目标价 / 创新低 / 余票告急自动推 Bark</p>
+          <p class="muted">携程与飞猪分开记录，按选定的航班和返程组合提醒</p>
         </div>
         <button class="btn btn-outline" id="btnAddFlight">+ 添加机票监控</button>
       </div>
@@ -120,45 +120,31 @@
       </div>
       <form id="flightForm" class="form">
         <input type="hidden" name="id" />
-        <label>名称
-          <input name="name" required placeholder="例如：长沙 ↔ 巴厘岛（方案2 往返）" />
-        </label>
-        <div class="grid-2">
-          <label>出发城市
-            <input name="origin" required value="长沙" />
+        <div class="picker-bar">
+          <label>监控平台
+            <select name="source" class="select-sm"><option value="ctrip">携程</option><option value="flyai">飞猪</option></select>
           </label>
-          <label>目的城市
-            <input name="destination" required value="巴厘岛" />
+          <label>购票方式
+            <select name="trip" class="select-sm"><option value="round">往返票</option><option value="split">两张单程</option><option value="single">单程</option></select>
           </label>
+          <span class="muted" id="sourceHint"></span>
         </div>
-        <div class="grid-2">
-          <label>去程日期
-            <input name="dep_date" type="date" required value="2027-04-10" />
-          </label>
-          <label>返程日期（单程可留空）
-            <input name="back_date" type="date" value="2027-04-18" />
-          </label>
+        <div class="grid-2 route-fields">
+          <label>出发地<input name="origin" required placeholder="城市或机场三字码" /></label>
+          <label>目的地<input name="destination" required placeholder="城市或机场三字码" /></label>
+          <label>去程日期<input name="dep_date" type="date" required /></label>
+          <label id="returnDate">返程日期<input name="back_date" type="date" required /></label>
         </div>
-        <label class="checkbox-row">
-          <input name="combo_mode" type="checkbox" id="comboModeToggle" /> 自由组合模式（分别查去程与返程单程，自动汇总总价）
-        </label>
-        <label><span id="preferredFlightLabel">重点航班号（可选，点右侧「搜索航班」可直接从飞猪实时列表中点选）</span>
-          <div class="input-with-btn">
-            <input name="preferred_flight" placeholder="留空盯全场最低，如 MF8334 或 MF8334+MF8333" />
-            <button type="button" class="btn btn-outline" id="btnPreviewFlight">🔍 搜索航班</button>
-            <button type="button" class="btn btn-ghost" id="btnCompareGoogle">🌐 国际比价</button>
-          </div>
-        </label>
-        <div id="flightPreviewBox" class="preview-box hidden"></div>
-        <div id="comboBackWrap" class="hidden">
-          <label>返程航班号（可选，点右侧「搜返程」从返程单程列表中点选）
-            <div class="input-with-btn">
-              <input name="preferred_back_flight" placeholder="留空盯返程最低，如 SQ935+SQ8444" />
-              <button type="button" class="btn btn-outline" id="btnPreviewBackFlight">🔍 搜返程</button>
-            </div>
-          </label>
-          <div id="flightBackPreviewBox" class="preview-box hidden"></div>
+        <div class="picker-actions">
+          <button type="button" class="btn btn-primary" id="btnPreviewFlight">搜索去程</button>
+          <button type="button" class="btn btn-ghost" id="btnCompareGoogle">Google 国际比价</button>
         </div>
+        <section id="flightPicker" aria-live="polite"></section>
+        <div id="manualFlights" class="grid-2 hidden">
+          <label>关注航班号（留空看最低价）<input name="preferred_flight" placeholder="MF8334+MF891" /></label>
+          <label id="manualBack">返程航班号<input name="preferred_back_flight" placeholder="MF892+MF8831" /></label>
+        </div>
+        <label>监控名称<input name="name" placeholder="按路线自动命名，也可自定义" /></label>
         <div class="grid-2">
           <label>目标报警价 (¥)
             <input name="target_price" type="number" min="0" value="2200" />
@@ -289,6 +275,7 @@
 
   <div class="toast hidden" id="toast"></div>
 
+  <script src="/picker.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

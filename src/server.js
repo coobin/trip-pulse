@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import express from 'express';
 import cron from 'node-cron';
@@ -27,6 +28,7 @@ import {
   getSettings,
   saveSettings,
   listFlightWatches,
+  getFlightWatch,
   createFlightWatch,
   updateFlightWatch,
   deleteFlightWatch,
@@ -42,6 +44,8 @@ import {
   DB_PATH,
 } from './db.js';
 import { ensureFlyaiConfig, searchFlightsRaw, searchHotelsRaw } from './flyai.js';
+import { searchLegs, validateFlight } from './flights.js';
+import { ctripUrl } from './ctrip.js';
 import { searchGoogleFlights } from './serpapi.js';
 import { sendBark } from './bark.js';
 import { runCheckAll, getMonitorState } from './monitor.js';
@@ -74,7 +78,7 @@ function setupCron(expr) {
 }
 
 function enrichWatch(type, w) {
-  const stats = getWatchHistoryStats(type, w.id);
+  const stats = getWatchHistoryStats(type, w.id, w.revision);
   const latestPrice = stats.latest_ok?.price ?? null;
   const prevPrice = stats.prev_ok?.price ?? null;
   const delta = latestPrice !== null && prevPrice !== null ? Number((latestPrice - prevPrice).toFixed(2)) : null;
@@ -86,8 +90,12 @@ function enrichWatch(type, w) {
       extra = {};
     }
   }
+  let ctrip_url = '';
+  if (type === 'flight') {
+    try { ctrip_url = ctripUrl(w); } catch { /* 未映射的城市不能生成链接 */ }
+  }
   return {
-    ...w,
+    ...w, ctrip_url,
     enabled: Boolean(w.enabled),
     stats: {
       total_checks: stats.total_checks,
@@ -98,6 +106,7 @@ function enrichWatch(type, w) {
       prev_price: prevPrice,
       delta,
       latest_checked_at: stats.latest?.checked_at || null,
+      latest_ok_at: stats.latest_ok?.checked_at || null,
       latest_status: stats.latest?.status || null,
       latest_error: stats.latest?.error_msg || '',
       latest_matched_name: stats.latest_ok?.matched_name || '',
@@ -141,7 +150,41 @@ app.get('/api/alerts', (req, res) => {
   res.json({ alerts: listAlertLogs(100) });
 });
 
+// 浏览器查价可能超过代理的单次请求超时。只在内存里短暂保留预览，巡检不读这里。
+const previews = new Map();
+app.get('/api/flights/legs/:id', (req, res) => {
+  res.set('Cache-Control','no-store');
+  const job = previews.get(req.params.id);
+  if (!job) return res.status(404).json({error:'预览已过期，请重新搜索'});
+  if (!job.result) return res.status(202).json({pending:req.params.id});
+  res.status(job.result.error ? 502 : 200).json(job.result);
+});
+
 // Flights CRUD
+app.post('/api/flights/legs', async (req,res) => {
+  const {source, origin, destination, dep_date, back_date, combo_mode, out} = req.body || {};
+  const q = {source,origin,destination,dep_date,back_date,combo_mode};
+  if (!['ctrip','flyai'].includes(source) || !origin || !destination || !dep_date ||
+      (combo_mode && !back_date) || (back_date && back_date < dep_date)) {
+    return res.status(400).json({error:'请检查平台、出发地、目的地与行程日期'});
+  }
+  try {
+    if (req.body.async && source === 'ctrip') {
+      if (previews.size >= 64) return res.status(429).json({error:'正在处理其他预览，请稍后再试'});
+      const id = randomUUID();
+      const job = {};
+      previews.set(id,job);
+      searchLegs(q,out).then(result=>{job.result=result;}, err=>{job.result={error:err.message};})
+        .finally(()=>setTimeout(()=>previews.delete(id),90000).unref());
+      return res.status(202).json({pending:id});
+    }
+    const result = await searchLegs(q,out);
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({error:err.message});
+  }
+});
+
 app.post('/api/flights/preview', async (req, res) => {
   const { origin, destination, dep_date, back_date } = req.body || {};
   if (!origin || !destination || !dep_date) {
@@ -169,6 +212,7 @@ app.post('/api/flights/compare', async (req, res) => {
     const settings = getSettings();
     const result = await searchGoogleFlights({
       apiKey: settings.serpapi_api_key,
+      departureToken: req.body.departure_token,
       origin: String(origin).trim(),
       destination: String(destination).trim(),
       dep_date: String(dep_date).trim(),
@@ -185,15 +229,22 @@ app.post('/api/flights', (req, res) => {
   if (!name || !origin || !destination || !dep_date) {
     return res.status(400).json({ error: '名称、出发地、目的地、出发日期为必填项' });
   }
+  try { validateFlight(req.body); }
+  catch (err) { return res.status(400).json({error:err.message}); }
   const created = createFlightWatch(req.body);
   res.status(201).json(enrichWatch('flight', created));
-  runCheckAll({ onlyType: 'flight', onlyId: created.id }).catch(err =>
+  if (created.enabled) runCheckAll({ onlyType: 'flight', onlyId: created.id }).catch(err =>
     console.error('[server] 新增机票自动首查失败:', err)
   );
 });
 
 app.put('/api/flights/:id', (req, res) => {
-  const updated = updateFlightWatch(Number(req.params.id), req.body || {});
+  const old = getFlightWatch(Number(req.params.id));
+  if (!old) return res.status(404).json({error:'监控项不存在'});
+  if (req.body.source && req.body.source !== old.source) return res.status(400).json({error:'切换平台请新建监控，以保留独立历史'});
+  try { validateFlight({...old,...req.body,source:old.source}); }
+  catch (err) { return res.status(400).json({error:err.message}); }
+  const updated = updateFlightWatch(old.id, req.body || {});
   if (!updated) return res.status(404).json({ error: '未找到该机票监控项' });
   res.json(enrichWatch('flight', updated));
 });

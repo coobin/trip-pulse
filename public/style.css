@@ -561,3 +561,42 @@ body {
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .card-grid { grid-template-columns: 1fr; }
 }
+
+/* 选航班：左侧是行程，右侧固定对齐同一购票方式下的价格。 */
+#flightModal .modal-card { max-width: 740px; min-width: 0; }
+#flightModal .route-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+#flightForm input, #flightForm label { min-width:0; }
+.picker-bar, .picker-actions, .pick-head {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pick-head {justify-content:space-between;margin:10px 0;font-size:14px}
+.picker-bar label {flex:1}
+.picker-bar select,.pick-head select {font:inherit;color:var(--text);background:white}
+#flightPicker:empty {display:none}
+.chosen,.quote-error {background:var(--primary-soft);border-radius:10px;color:var(--primary-hover);padding:12px 14px;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.chosen .pick-head {margin-top:0}
+.quote-error {background:var(--warn-bg);color:#97410e}
+.leg-list {margin-top:8px;max-height:min(43vh,430px);overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--border)}
+.leg-row {background:white;color:var(--text);width:100%;font:inherit;display:grid;grid-template-columns:1fr auto 20px;align-items:center;gap:12px;border:0;border-bottom:1px solid var(--border);padding:13px 9px;cursor:pointer;text-align:left}
+.leg-row:last-child {border:0}
+.leg-row:hover {background:var(--surface-soft)}
+.leg-row[aria-pressed=true] {background:var(--primary-soft);box-shadow:inset 3px 0 var(--primary)}
+.leg-row:focus-visible {outline:2px solid var(--primary);outline-offset:-2px}
+.leg-info,.leg-price {display:grid;gap:4px;font-size:13px;font-variant-numeric:tabular-nums}
+.leg-info strong {font-size:18px}
+.leg-arrow,.pick-mark,.channel,#pickTotal strong {color:var(--primary)}
+.leg-info small,.leg-price small {font-size:12px;color:var(--muted);font-weight:400}
+.leg-price {color:var(--warn);text-align:right;font-size:19px;font-weight:700}
+.pick-mark {font-size:20px}
+#flightForm .modal-actions {position:sticky;bottom:-20px;background:white;padding:12px 0;margin:0;border-top:1px solid var(--border)}
+@media(max-width:640px) {
+  #flightModal {padding:6px}
+  #flightModal .modal-card {padding:14px;max-height:96dvh}
+  #flightForm .modal-actions {bottom:-14px}
+  .picker-bar .muted {width:100%}
+  .leg-row {gap:6px;padding:11px 6px}
+  .leg-info strong,.leg-price {font-size:16px}
+  .leg-info small {font-size:11px}
+  .picker-actions .btn {padding-inline:10px}
+  .seg-row {flex-wrap:wrap}
+}
+#flightPicker {scroll-margin-top:12px}
+.pick-names {max-height:52px;overflow:auto;overflow-wrap:anywhere}
