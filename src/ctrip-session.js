@@ -165,15 +165,20 @@ async function run(job, check) {
     if (login !== job || job.phase !== 'loading') return await page.context().close();
     job.page = page;
     if (!check) {
-      const res = await page.goto(passport, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      checkAccess(await page.locator('body').innerText(), res?.status());
+      job.progress = '正在加载携程官方登录页';
+      const res = await page.goto(passport, { waitUntil: 'domcontentloaded', timeout: 35000 });
+      checkAccess('', res?.status());
       if (!isPassport(page.url())) throw Error('携程登录页异常，请稍后重试');
-      await page.locator('.login-code .icon-ercode').click();
+      job.progress = '正在切换到携程扫码登录';
+      await page.locator('.login-code .icon-ercode').click({ timeout: 15000 });
+      job.progress = '正在获取携程登录二维码';
       const qr = page.locator('.qrcode_login .qrcode-box');
-      await qr.locator('svg,canvas,img').first().waitFor({ state: 'visible' });
+      await qr.locator('svg,canvas,img').first().waitFor({ state: 'visible', timeout: 15000 });
       const png = await qr.screenshot({ animations: 'disabled' });
       if (job.phase !== 'loading') return;
       job.qr = png.toString('base64');
+      clearTimeout(job.timer);
+      job.timer = setTimeout(() => finish(job, 'error', timeout), 190000);
       job.phase = 'scan';
       job.expires = Date.now() + 120000;
       while (isPassport(page.url())) {
@@ -195,7 +200,12 @@ async function run(job, check) {
     await checkHome(page, a.version, !check);
     finish(job, 'done');
   } catch (error) {
-    if (!job.page && job.phase === 'error') return;
+    if (job.phase === 'error') return;
+    if (job.page && error.name === 'TimeoutError') {
+      const text = await job.page.evaluate(() => document.body.innerText).catch(() => '');
+      if (job.phase === 'error') return;
+      if (challenge.test(text)) return finish(job, 'error', verification);
+    }
     finish(
       job,
       'error',
@@ -216,15 +226,24 @@ export function accountAction(action, token) {
     return status();
   }
   if (action === 'start' || action === 'check') {
-    currentAccount();
+    // 仅允许拥有原请求随机令牌的页面重试，不向其他页面暴露二维码。
+    const requestToken = typeof token === 'string' && /^[a-f0-9]{48}$/.test(token) ? token : randomUUID();
+    if (login?.token === requestToken && login.action === action) {
+      return { token: login.token, ...accountAction('poll', requestToken) };
+    }
     if (action === 'check' && !currentAccount().storage) return { ...status(), phase: 'done' };
     if (login && !['done', 'error'].includes(login.phase))
       throw Error('已有携程登录操作，请完成或取消后重试');
-    const job = { token: randomUUID(), phase: 'loading' };
+    const job = {
+      token: requestToken,
+      action,
+      phase: 'loading',
+      progress: action === 'check' ? '正在向携程确认登录状态' : '正在启动携程浏览器',
+    };
     login = job;
-    job.timer = setTimeout(() => finish(job, 'error', timeout), action === 'check' ? 75000 : 210000);
+    job.timer = setTimeout(() => finish(job, 'error', '携程登录页加载超时，请重新尝试'), 70000);
     run(job, action === 'check');
-    return { token: job.token, phase: job.phase };
+    return { token: job.token, phase: job.phase, progress: job.progress };
   }
   if (!login || login.token !== token) throw Error('携程登录请求已结束，请重新操作');
   if (action === 'cancel') {
@@ -234,5 +253,12 @@ export function accountAction(action, token) {
   }
   if (action !== 'poll') throw Error('无效操作');
   const { phase, message, qr, expires } = login;
-  return { ...status(), phase, message, qr, expires };
+  return {
+    ...status(),
+    phase,
+    message,
+    qr,
+    expires,
+    progress: phase === 'loading' ? login.progress : undefined,
+  };
 }

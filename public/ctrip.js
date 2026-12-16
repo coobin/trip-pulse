@@ -7,11 +7,17 @@ const ctripAccount = (() => {
     logout = $('#ctripLogout'),
     cancel = $('#ctripCancel');
   const post = (action, token) =>
-    api('/api/ctrip/session', { method: 'POST', body: JSON.stringify({ action, token }) });
+    api('/api/ctrip/session', {
+      method: 'POST',
+      body: JSON.stringify({ action, token }),
+      signal: AbortSignal.timeout(12000),
+    });
+  const getStatus = () => api('/api/ctrip/status', { signal: AbortSignal.timeout(12000) });
   let version = 0,
     token,
     timer,
-    countdown;
+    countdown,
+    elapsed;
   function label({ state, checkedAt }) {
     const time = checkedAt ? new Date(checkedAt).toLocaleString('zh-CN', { hour12: false }) : '';
     if (state === 'active') return '已登录 · 最近验证 ' + time;
@@ -20,7 +26,7 @@ const ctripAccount = (() => {
   }
   async function summary() {
     try {
-      $('#ctripSummary').textContent = label(await api('/api/ctrip/status'));
+      $('#ctripSummary').textContent = label(await getStatus());
     } catch {
       $('#ctripSummary').textContent = '暂时无法读取状态';
     }
@@ -36,6 +42,7 @@ const ctripAccount = (() => {
     cancel.classList.toggle('hidden', !value);
     if (!value) {
       clearInterval(countdown);
+      clearInterval(elapsed);
       qr.removeAttribute('src');
       scan.classList.add('hidden');
     }
@@ -53,21 +60,40 @@ const ctripAccount = (() => {
     const request = version;
     busy(true);
     message.className = 'chosen';
-    message.textContent = {
-      start: '正在打开携程官方登录页，请稍候…',
-      check: '正在向携程确认登录状态…',
-      logout: '正在清除登录状态…',
-      status: '正在读取登录状态…',
+    let progress = {
+      start: '正在连接查价服务器',
+      check: '正在向携程确认登录状态',
+      logout: '正在清除登录状态',
+      status: '正在读取登录状态',
     }[action];
+    // 即使首次响应丢失，重试和取消也能定位原来的扫码请求。
+    const starting = action === 'start' || action === 'check';
+    if (starting) {
+      token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) =>
+        b.toString(16).padStart(2, '0'),
+      ).join('');
+    }
+    const started = Date.now();
+    let retries = 0;
+    const tickProgress = () => {
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      message.textContent = progress + '… 已等待 ' + seconds + ' 秒';
+    };
+    tickProgress();
+    elapsed = setInterval(tickProgress, 1000);
     const step = async (poll = false) => {
       try {
-        const data =
-          action === 'status' ? await api('/api/ctrip/status') : await post(poll ? 'poll' : action, token);
+        const data = action === 'status' ? await getStatus() : await post(poll ? 'poll' : action, token);
         if (request !== version) {
           if (data.token) post('cancel', data.token).catch(() => {});
           return;
         }
+        retries = 0;
         if (data.token) token = data.token;
+        if (data.phase === 'loading') {
+          progress = data.progress || '正在打开携程官方登录页';
+          tickProgress();
+        } else clearInterval(elapsed);
         if (data.state) render(data);
         if (data.phase === 'error') throw Error(data.message);
         if (!data.phase || data.phase === 'done') {
@@ -81,10 +107,10 @@ const ctripAccount = (() => {
                 : '使用携程 App 扫码登录后，可查询要求登录的航线。';
           return;
         }
+        if (data.phase === 'scan') message.textContent = '请用携程 App 扫码，并在手机上确认登录。';
         if (data.phase === 'scan' && data.qr && !qr.hasAttribute('src')) {
           qr.src = 'data:image/png;base64,' + data.qr;
           scan.classList.remove('hidden');
-          message.textContent = '请用携程 App 扫码，并在手机上确认登录。';
           const tick = () => {
             const left = Math.max(0, Math.ceil((data.expires - Date.now()) / 1000));
             $('#ctripCountdown').textContent = left ? '剩余 ' + left + ' 秒' : '二维码已过期';
@@ -98,12 +124,20 @@ const ctripAccount = (() => {
           message.textContent =
             data.phase === 'confirm' ? '已扫码，请在手机上确认。' : '正在验证携程登录状态…';
         }
-        timer = setTimeout(() => step(true), 1800);
+        timer = setTimeout(() => step(true), data.phase === 'loading' ? 800 : 1800);
       } catch (err) {
         if (request !== version) return;
+        const disconnected =
+          err.name === 'TimeoutError' || err.name === 'AbortError' || err.name === 'TypeError';
+        if (disconnected && starting && retries < 2) {
+          progress = '与服务器通信中断，正在重试（' + ++retries + '/2）';
+          message.textContent = progress;
+          timer = setTimeout(() => step(poll), 800);
+          return;
+        }
         close();
         message.className = 'quote-error';
-        message.textContent = err.message;
+        message.textContent = disconnected ? '无法连接查价服务器，请检查网络后重试。' : err.message;
       }
     };
     await step();

@@ -82,3 +82,25 @@ test('携程访问限制、无票、登录失效和匿名查询相互区分', as
   assert.equal(status().state, 'anonymous');
   assert.throws(() => accountAction('poll', 'unknown'), /请求已结束/);
 });
+
+test('扫码首个响应丢失后可重试，其他请求不能接管，取消后释放登录任务', async (t) => {
+  const { chromium } = await import('playwright-core');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'trippulse-request-'));
+  process.env.DATA_DIR = dir;
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { accountAction: action } = await import('../src/ctrip-session.js?request');
+  const browser = Promise.withResolvers();
+  const launch = t.mock.method(chromium, 'launch', () => browser.promise);
+  const id = 'a'.repeat(48);
+  try {
+    assert.match(action('start', id).progress, /启动/);
+    assert.equal(action('start', id).token, id);
+    assert.equal(launch.mock.callCount(), 1);
+    assert.throws(() => action('start', 'b'.repeat(48)), /已有/);
+    assert.throws(() => action('poll', 'b'.repeat(48)), /已结束/);
+    assert.equal(action('cancel', id).state, 'anonymous');
+    assert.throws(() => action('poll', id), /已结束/);
+  } finally {
+    browser.reject(new Error('模拟取消启动'));
+  }
+});
