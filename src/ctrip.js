@@ -88,13 +88,81 @@ export function parseCard(row, date, round) {
   };
 }
 
-async function readList(page, date, round, stage, wanted = [], version) {
+// 此函数在浏览器中执行。列表、展开详情和点击都按同一套规则重新定位，不能依赖上一次的行号。
+export function readCards(nodes, { stage, outbound = [], key, action, scroll }) {
+  const result = [];
+  for (const [index, node] of nodes.entries()) {
+    const text = (s) => node.querySelector(s)?.textContent.trim() || '';
+    const button = [...node.querySelectorAll('.btn-book, .flight-action .btn, button, [role="button"]')].find(
+      (el) => /^选为去程(?:\s*剩\s*\d+\s*张)?$/.test(el.innerText?.trim()),
+    );
+    if (stage === 'out' && !button && !node.innerText.includes('选为去程')) continue;
+    if (stage !== 'out' && (button || node.innerText.includes('选为去程'))) continue;
+    const start = text('.depart-box .time').slice(0, 5);
+    const printed = [...node.querySelectorAll('.flight-airline .plane-No')].map((el) =>
+      el.textContent
+        .trim()
+        .toUpperCase()
+        .match(/^([A-Z0-9]{2})\s*(\d{1,4}[A-Z]?)\b/)
+        ?.slice(1)
+        .join(''),
+    );
+    // 例 airlineNameTR125_1807286700000TR280_1807313100000-1200。
+    // 返程标识包含已选去程前缀，严格核对后再移除，避免把去程航班号存入返程。
+    const id = node.querySelector('.airline-name [id^="airlineName"]')?.id || '';
+    let numbers = printed;
+    if (/^airlineName(?:[A-Z0-9]{2}\d{1,4}[A-Z]?_\d{13})+(?:-\d+)?$/.test(id)) {
+      const codes = [...id.matchAll(/([A-Z0-9]{2}\d{1,4}[A-Z]?)_\d{13}/g)].map((m) => m[1]);
+      if (outbound.length) {
+        if (codes.length > outbound.length && outbound.every((n, i) => codes[i] === n)) {
+          codes.splice(0, outbound.length);
+        } else if (!printed.length || codes.join('+') !== printed.join('+')) continue;
+      }
+      if (printed.length && printed.join('+') !== codes.join('+')) continue;
+      numbers = codes;
+    }
+    if (!numbers.length || numbers.some((n) => !n)) continue;
+    if (action) {
+      if (numbers.join('+') + '@' + start !== key) continue;
+      const target = action === 'choose' ? button : node.querySelector('.flight-detail-toggle');
+      if (!target) return action === 'choose' ? 'missing' : 'summary';
+      target.click();
+      return 'clicked';
+    }
+    result.push({
+      index,
+      numbers,
+      start,
+      airline: text('.airline-name'),
+      end: text('.arrive-box .time').slice(0, 5),
+      days: text('.arrive-box .day'),
+      from: text('.depart-box .airport'),
+      to: text('.arrive-box .airport'),
+      via: text('.transfer-info-group'),
+      duration: text('.flight-consume'),
+      price: text('.flight-price span.price'),
+      tip: text('.flight-price .tip, .flight-price .sub-price-item'),
+      seats: text('.flight-action') || button?.innerText || '',
+    });
+  }
+  if (action) return 'stale';
+  if (scroll && nodes.length) {
+    // 页面可能在异步刷新后才绑定滚动事件，交替移动到最后一卡和页底。
+    if (scroll === 'bottom') window.scrollTo(0, document.documentElement.scrollHeight);
+    else {
+      nodes.at(-1).scrollIntoView({ block: 'center' });
+      window.scrollBy(0, 450);
+    }
+  }
+  return { rows: result, count: nodes.length };
+}
+
+async function readList(page, date, round, stage, wanted = [], version, outbound = []) {
   const cards = page.locator(CARD);
   try {
     await page.waitForFunction(
       ({ selector, stage }) => {
         const text = document.body.innerText;
-        const returning = text.includes('已选去程');
         if (
           /暂无符合条件的航班|未找到符合条件的航班|该日期暂无航班|请完成安全验证|请拖动滑块|请登录后查询/.test(
             text,
@@ -102,16 +170,15 @@ async function readList(page, date, round, stage, wanted = [], version) {
         )
           return true;
         return (
-          (stage === 'back' ? returning : !returning) &&
+          (stage === 'back') === text.includes('已选去程') &&
           [...document.querySelectorAll(selector)].some(
             (el) =>
-              el.querySelector('.flight-price') &&
-              (stage === 'out' ? el.innerText.includes('选为去程') : !el.innerText.includes('选为去程')),
+              el.querySelector('.flight-price') && (stage === 'out') === el.innerText.includes('选为去程'),
           )
         );
       },
       { selector: CARD, stage },
-      { timeout: 45000, polling: 350 },
+      { timeout: 90000, polling: 600 },
     );
   } catch (err) {
     const text = await page.locator('body').innerText();
@@ -119,39 +186,6 @@ async function readList(page, date, round, stage, wanted = [], version) {
     if (err.name === 'TimeoutError') throw Error(timeout);
     throw Error(unavailable);
   }
-  // 携程滚动分批渲染。直接在页面内等列表增长，避免每次轮询都跨进程读取所有卡片。
-  await page.evaluate(
-    async ({ selector, wanted }) => {
-      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      const list = () => [...document.querySelectorAll(selector)];
-      const start = Date.now();
-      await sleep(950);
-      for (let i = 0; i < 24 && Date.now() - start < 34000; i++) {
-        const rows = list();
-        if (!rows.length) return;
-        if (wanted.length) {
-          const visible = rows.map((row) => {
-            const nums = [...row.querySelectorAll('.flight-airline .plane-No')].map(
-              (n) => n.textContent.trim().split(/\s/)[0],
-            );
-            return (
-              nums.join('+') + '@' + row.querySelector('.depart-box .time')?.textContent.trim().slice(0, 5)
-            );
-          });
-          if (wanted.every((key) => visible.includes(key))) return;
-        }
-        rows.at(-1).scrollIntoView({ block: 'center' });
-        for (let n = 0; n < 10; n++) {
-          await sleep(200);
-          if (list().length > rows.length) break;
-          if (n === 4) window.scrollBy(0, 300);
-        }
-        if (list().length === rows.length) break;
-      }
-      await sleep(400);
-    },
-    { selector: CARD, wanted },
-  );
   if (!(await cards.count())) {
     const text = await page.locator('body').innerText();
     checkAccess(text);
@@ -159,46 +193,41 @@ async function readList(page, date, round, stage, wanted = [], version) {
     if (/暂无符合条件的航班|未找到符合条件的航班|该日期暂无航班/.test(text)) return [];
     throw Error(unavailable);
   }
-  const rows = await cards.evaluateAll((nodes) =>
-    nodes.map((node, index) => {
-      const text = (s) => node.querySelector(s)?.textContent.trim() || '';
-      return {
-        index,
-        numbers: [...node.querySelectorAll('.flight-airline .plane-No')].map((el) => el.textContent),
-        airline: text('.airline-name'),
-        start: text('.depart-box .time').slice(0, 5),
-        end: text('.arrive-box .time').slice(0, 5),
-        days: text('.arrive-box .day'),
-        from: text('.depart-box .airport'),
-        to: text('.arrive-box .airport'),
-        via: text('.transfer-info-group'),
-        duration: text('.flight-consume'),
-        price: text('.flight-price span.price'),
-        tip: text('.flight-price .tip, .flight-price .sub-price-item'),
-        seats: text('.flight-action'),
-      };
-    }),
-  );
-  const items = rows
-    .map((r) => parseCard(r, date, round))
-    .filter(Boolean)
-    .sort((a, b) => a.price - b.price);
+  // 同一批卡片可能先占位、稍后才显示航班号和票价。连续多次没有变化才结束。
+  const started = Date.now();
+  let lastChange = started,
+    previous = '',
+    items = [];
+  for (let pass = 0; pass < 36; pass++) {
+    const { rows, count } = await cards.evaluateAll(readCards, {
+      stage,
+      outbound,
+      scroll: pass % 2 ? 'bottom' : 'last',
+    });
+    const parsed = rows
+      .map((r) => parseCard(r, date, round))
+      .filter(Boolean)
+      .sort((a, b) => a.price - b.price);
+    items = parsed.filter((leg, i) => parsed.findIndex((other) => other.key === leg.key) === i);
+    if (wanted.length && wanted.every((key) => items.some((item) => item.key === key))) break;
+    const signature = count + ':' + items.map((i) => i.key).join(',');
+    if (signature !== previous) {
+      previous = signature;
+      lastChange = Date.now();
+    }
+    if (Date.now() - lastChange >= (wanted.length ? 16000 : 12000) || Date.now() - started >= 60000) break;
+    await page.waitForTimeout(1200);
+  }
   if (!items.length) throw Error(unavailable);
-  return items.filter((leg, i) => items.findIndex((other) => other.key === leg.key) === i);
+  return items;
 }
 
-async function expandLeg(page, leg) {
-  const card = page.locator(CARD).nth(leg.index);
-  const names = await card.locator('.flight-airline .plane-No').allTextContents();
-  if (
-    names.map((n) => n.trim().split(/\s/)[0]).join('+') !== leg.numbers.join('+') ||
-    (await card.locator('.depart-box .time').first().innerText()).trim() !== leg.key.split('@')[1]
-  ) {
-    throw Error('携程列表已刷新，请重新搜索');
-  }
-  const toggle = card.locator('.flight-detail-toggle').first();
-  if (await toggle.count()) {
-    await toggle.evaluate((el) => el.click());
+async function expandLeg(page, leg, stage, outbound = []) {
+  const state = await page
+    .locator(CARD)
+    .evaluateAll(readCards, { stage, outbound, key: leg.key, action: 'expand' });
+  if (state === 'stale') return false;
+  if (state === 'clicked') {
     const detail = page.locator('.flight-item-contents:visible').last();
     const text = await detail.innerText({ timeout: 6500 }).catch(() => '');
 
@@ -220,7 +249,7 @@ async function expandLeg(page, leg) {
     if (await shade.count()) await shade.evaluate((el) => el.click());
     await detail.waitFor({ state: 'hidden', timeout: 8000 });
   }
-  return card;
+  return true;
 }
 
 // 携程会在要求登录时渲染“未找到航班”。接口只用于判定访问状态，报价仍来自可见卡片。
@@ -266,32 +295,38 @@ export async function browseCtrip(
 async function readJourney(page, query, outKey, backKeys, previous, version) {
   const url = ctripUrl(query);
   const round = Boolean(query.back_date);
-  let outs = previous;
-  if (!outs) {
+  if (!previous) {
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 50000 });
     checkAccess('', response?.status());
     if (!response?.ok() || new URL(page.url()).hostname === 'passport.ctrip.com') throw Error(unavailable);
-    outs = await readList(
-      page,
-      query.dep_date,
-      round,
-      round ? 'out' : 'single',
-      outKey ? [outKey] : [],
-      version,
-    );
   }
+  const outs = await readList(
+    page,
+    query.dep_date,
+    round,
+    round ? 'out' : 'single',
+    outKey ? [outKey] : [],
+    version,
+  );
   if (!outKey) return { items: outs, url };
   const out = structuredClone(outs.find((o) => o.key === outKey));
-  if (!out) return { items: [], url, message: '携程本轮未匹配已选去程' };
-  const card = await expandLeg(page, out);
+  const missing = {
+    items: [],
+    url,
+    missingOutbound: true,
+    message: '携程列表已更新，未找到所选去程，请重试或更换去程',
+  };
+  if (!out || !(await expandLeg(page, out, round ? 'out' : 'single'))) return missing;
   if (!round) return { items: [out], out, url };
-  await card
-    .getByText('选为去程', { exact: true })
-    .first()
-    .evaluate((el) => el.click());
-  const items = await readList(page, query.back_date, true, 'back', backKeys, version);
+  const state = await page
+    .locator(CARD)
+    .evaluateAll(readCards, { stage: 'out', key: outKey, action: 'choose' });
+  if (state === 'stale') return missing;
+  if (state !== 'clicked') throw Error('携程未能识别选为去程按钮，请重试');
+  const items = await readList(page, query.back_date, true, 'back', backKeys, version, out.numbers);
   const chosen = items.find((i) => backKeys?.includes(i.key));
-  if (chosen) await expandLeg(page, chosen);
+  if (chosen && !(await expandLeg(page, chosen, 'back', out.numbers)))
+    throw Error('携程返程列表已刷新，请重试');
   return { items, out, url };
 }
 
@@ -337,19 +372,22 @@ export function searchCtrip(query, outKey, backKeys, progress = () => {}) {
           .context()
           .close()
           .catch(() => {});
-      const timer = setTimeout(close, 180000);
+      const timer = setTimeout(close, outKey && query.back_date ? 330000 : 180000);
       try {
         progress(outKey && query.back_date ? '正在查询可搭配的返程' : '正在读取携程航班和报价');
-        const result = await browseCtrip(page, query, outKey, backKeys, reuse ? idle.items : null, version);
+        let result = await browseCtrip(page, query, outKey, backKeys, reuse, version);
+        if (result.missingOutbound && currentAccount().version === version) {
+          progress('携程列表已更新，正在重新匹配所选去程');
+          result = await browseCtrip(page, query, outKey, backKeys, false, version);
+        }
         if (storage) await refreshSession(page, version);
         if (currentAccount().version !== version) throw Error('携程登录状态已变化，请重新搜索');
         if (!outKey && query.back_date && result.items.length && process.platform === 'linux') {
           lastPreview = {
             page,
             version,
-            items: result.items,
             url: result.url,
-            timer: setTimeout(clearPreview, 90000),
+            timer: setTimeout(clearPreview, 300000),
           };
         }
         return result;
