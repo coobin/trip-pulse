@@ -30,6 +30,10 @@ async function api(url, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.login) {
+    // 会话到期时重新从首页进入认证，不重放保存或删除操作。
+    window.location.replace('/');
+  }
   if (!res.ok) throw new Error(data.error || data.responseText || `请求失败 (${res.status})`);
   return data;
 }

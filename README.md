@@ -23,9 +23,27 @@
 
 - 登录状态供这台服务器上的预览与定时查价共用。「检查登录状态」会访问携程个人中心。「退出登录」清除服务器保存的会话，恢复匿名查询。若要撤销已授权设备，请同时在携程 App 中管理。
 - 确认会话失效后暂停请求携程，保留原监控和历史。启用的携程监控在下次查价时通过已配置的 Bark 提醒，成功后同一次失效不再重复通知。重新扫码后可继续查价。查不到价格不代表售罄。
-- 会话以明文保存于挂载目录 `data/ctrip/session.json`，文件权限为 0600。请像保护密码一样保护此目录和备份。服务本身没有访问控制，能打开看板的人都能管理会话。仅限可信私网使用，远程使用时请在入口配置认证和 HTTPS，并保留原始 Host。
+- 会话以明文保存于挂载目录 `data/ctrip/session.json`，文件权限为 0600。请像保护密码一样保护此目录和备份。允许访问看板的账号都能管理会话。远程访问前请配置 HTTPS 和看板认证。
 
-Docker 镜像含 Chromium、Xvfb 和中文字体，使用本仓库的 Compose 设置运行。直接运行请先安装 Google Chrome，或通过 `CTRIP_BROWSER_PATH` 指定浏览器可执行文件。默认需要图形环境，Linux 无桌面可用 `xvfb-run -a npm start`。运行 `npm test` 可离线检查匹配、计价和数据库升级。服务没有内置登录保护，请只在可信网络使用。
+Docker 镜像含 Chromium、Xvfb 和中文字体，使用本仓库的 Compose 设置运行。直接运行请先安装 Google Chrome，或通过 `CTRIP_BROWSER_PATH` 指定浏览器可执行文件。默认需要图形环境，Linux 无桌面可用 `xvfb-run -a npm start`。运行 `npm test` 可离线检查匹配、计价和数据库升级。未配置看板认证时仅限可信网络使用。
+
+## 使用 Authelia 保护看板
+
+应用使用 [Authelia AuthRequest](https://www.authelia.com/integration/proxies/nginx/) 核验已有登录会话。无需创建 OIDC 客户端。反向代理需要保留原始 Host（含非标准端口），用实际的访问协议设置 `X-Forwarded-Proto`。看板域名必须在 {{PERSON_fcc7kqw}} 会话 Cookie 的范围内，并配置对应的访问规则。
+
+在部署目录的 `.env` 中按实际环境设置以下四项，修改后用 `docker compose up -d` 更新容器环境。
+
+```env
+AUTHELIA_AUTHZ_URL=http://authelia:9091/api/authz/auth-request
+AUTHELIA_PORTAL_URL=https://auth.example.com
+AUTHELIA_ORIGINS=https://trip.example.com,https://trip.example.com:8443
+AUTHELIA_USERS=owner
+```
+
+- 授权接口必须能从容器访问。只在受信的内部网络使用 HTTP，跨主机请用 HTTPS。自定义 Cookie 名称时同步配置 `AUTHELIA_COOKIE_NAME`。
+- 入口和账号可分别用逗号分隔。账号按 Authelia 返回的用户名精确匹配，所有获准账号共用一套监控和设置。不要将应用设成绕过认证。
+- 直连 IP 的首页跳转至首个 HTTPS 入口。域名首页在未登录时跳转认证门户，API 和静态文件未登录返回 401，无权访问返回 403，认证服务异常返回 503。写操作还会检查同源。后台定时任务不依赖浏览器登录。
+- 四项都未配置时不启用认证，缺项时拒绝启动。看板登录与携程扫码登录互相独立。
 
 ## 快速部署（Docker）
 
@@ -72,7 +90,7 @@ docker compose up -d --build    # 拉取更新后重建启动
 
 ## 访问 Web 看板
 
-浏览器打开：`http://你的服务器IP:8787`
+开启认证后请使用配置的 HTTPS 域名。未开启认证的内网测试可访问 `http://你的服务器IP:8787`。
 
 - **机票监控**：支持添加单程/往返航线、指定重点关注航班号、设置目标报警价与余票阈值
 - **心仪酒店监控**：输入酒店名或关键词，点击「🔍 试搜预览」直接选准飞猪房源并自动填价

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import express from 'express';
+import { authelia } from './authelia.js';
 import cron from 'node-cron';
 
 // 启动前加载本地 .env（如果存在且环境变量未预设）
@@ -52,6 +53,8 @@ import { sendBark } from './bark.js';
 import { runCheckAll, getMonitorState } from './monitor.js';
 
 const app = express();
+const authenticate = authelia();
+if (authenticate) app.use(authenticate);
 app.use(express.json());
 app.use(express.static(path.join(process.cwd(), 'public')));
 

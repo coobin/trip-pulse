@@ -9,6 +9,7 @@ TripPulse 是自托管的机票和酒店价格监控服务。用户在中文看�
 | 要改的功能 | 入口和数据流 |
 | --- | --- |
 | 看板、弹窗、图表 | `public/index.html`、`public/style.css`、`public/app.js`。原生 JS，无前端构建。加载时和每 60 秒执行 `refreshAll()`。 |
+| 看板登录 | `src/authelia.js` 在静态资源和所有 API 前核验 Authelia 会话及账号名单。配置见 README 的 Authelia 章节。核验失败不放行，定时任务从进程内直接调用。 |
 | API、调度、看板字段 | `src/server.js` 同时提供 Express 静态文件和 JSON API。`setupCron()` 注册任务，`enrichWatch()` 组装 `GET /api/overview`。 |
 | 选票与监控 | `public/picker.js` → `POST /api/flights/legs` → `src/flights.js` 的 `searchLegs`。携程预览可异步轮询，定时查价重新取价，`matchQuote` 只比较选定组合。 |
 | 携程网页 | `src/ctrip.js` 用 Playwright 读取列表，选定去程后再读返程。按进程串行，Linux 最多保留一个往返预览页 5 分钟，选去程时会再核对当前列表，定时任务重新查询。检查 Docker 的 Chromium、Xvfb 和 Compose 的 init 选项。 |
@@ -21,7 +22,7 @@ TripPulse 是自托管的机票和酒店价格监控服务。用户在中文看�
 ## 改动时要保留的行为
 
 - **选航班**　新建默认携程。每项独立保存 `source` 和 `selection`。同一平台、航线和日期下，用有序航班号加首段出发时间匹配方向。多选返程时只取已选组合中最低总价。指定行程未命中记 `empty`，平台故障记 `error`，均不报警、不回退其他平台。旧飞猪任务仍使用 `preferred_flight` 等手填字段。
-- **携程登录**　`batchSearch` 即使返回 200 和 success，也可能有 `data.needUserLogin=true`。优先判定登录要求，记 error，不能按无票入库。已登录会话失效后启用的携程任务通过 Bark 提醒一次，失败可重试。会话版本隔离重登和旧请求。服务无用户鉴权，管理操作限制同源，反向代理须保留原始 Host。严禁提交、输出或在 API 返回 `DATA_DIR/ctrip/session.json` 和 Cookie。登录请求令牌仅返回给发起页面。二维码只在同一登录请求中短暂展示。
+- **携程登录**　`batchSearch` 即使返回 200 和 success，也可能有 `data.needUserLogin=true`。优先判定登录要求，记 error，不能按无票入库。已登录会话失效后启用的携程任务通过 Bark 提醒一次，失败可重试。会话版本隔离重登和旧请求。携程管理操作限制同源，反向代理须保留原始 Host 和端口。严禁提交、输出或在 API 返回 `DATA_DIR/ctrip/session.json` 和 Cookie。登录请求令牌仅返回给发起页面。二维码只在同一登录请求中短暂展示。
 - **价格**　普通往返以选定去程后的完整报价为准，不能把首屏起价与返程价相加。两张单程模式才交换起止地分别查价，相加并保留两条链接。改选路线或组合时增加 `revision`，历史表和 CSV 保留全部轮次，统计和冷却从新版本重新计算。
 - **携程卡片**　`readCards` 在浏览器中执行，列表、展开和选择复用同一匹配规则。航班号可来自 `.plane-No` 或 `airlineName` 标识。往返组合标识须核对并去掉去程前缀，避免将去程号写入返程。禁止只按时间、行号或航司选择。按钮可能同时显示「选为去程」和余票。页面分批加载，去程未匹配时自动重新搜索一次，失败后在原表单重试返程。
 - **航段展示**　携程候选行展示航班号、起降和中转摘要。选定去程和查价命中的返程尽量展开详情。监控卡片读 `extra_info.journeys` 经 `enrichWatch` 解析后的 `stats.extra.journeys`，详情缺失时留摘要。
@@ -47,7 +48,7 @@ git diff --check
 
 ## 数据与交付
 
-- 服务监听 `0.0.0.0`，应用内没有鉴权。`/api/settings` 会返回密钥和推送地址。仅在受信网络或有访问控制的入口使用，日志、截图和提交中排除敏感值。
+- 服务监听 `0.0.0.0`。家庭实例已启用 Authelia。未配置时仅限隔离开发环境。`/api/settings` 会返回密钥和推送地址。仅在受信网络或有访问控制的入口使用，日志、截图和提交中排除敏感值。
 - 先在本地修改和验证，检查 `git status`，仅提交本次变更，通过 SSH 推送到关联的 GitHub 仓库。纯文档改动无需重建服务。
 - 部署前核对目标主机和 Compose 覆盖文件。保留服务器的 `.env`、`data/`、`Dockerfile.local` 和 `docker-compose.override.yml`（如有）。默认挂载 `./data:/app/data`，数据库为 `tracker.db`，启用 WAL。迁移前做 SQLite 一致性备份。
-- 部署后核对 `docker compose ps`、服务日志、首页和 `/api/overview`。查价是否成功以任务结果和新写入的记录为准。
+- 部署后核对 `docker compose ps`、服务日志、首页和 `/api/overview`。启用 Authelia 后未登录访问域名首页应跳转认证，直连首页应转到配置的首个 HTTPS 入口，匿名 API 应返回 401。核对已登录概览时使用浏览器现有会话，不复制 Cookie。查价是否成功以任务结果和新写入的记录为准。
