@@ -499,25 +499,25 @@ document.addEventListener('click', async e => {
     return;
   }
 
-  if (e.target.dataset?.delFlight) {
-    if (!confirm('确定删除这个机票监控项及其历史记录？')) return;
-    await api(`/api/flights/${e.target.dataset.delFlight}`, { method: 'DELETE' });
-    showToast('已删除');
-    await refreshAll();
+  const { delFlight, delHotel } = e.target.dataset || {};
+  if (delFlight || delHotel) {
+    const label = delFlight ? '机票' : '酒店';
+    if (!confirm(`确定删除这个${label}监控项及其历史记录？`)) return;
+    const resource = delFlight ? 'flights' : 'hotels';
+    try {
+      // HTTP/2 下空 DELETE 可能没有 Content-Length，导致 CrowdSec 拒绝请求。
+      await api(`/api/${resource}/${delFlight || delHotel}`, { method: 'DELETE', body: '{}' });
+      showToast('已删除');
+      await refreshAll();
+    } catch (err) {
+      showToast('删除失败：' + err.message);
+    }
     return;
   }
 
   if (e.target.dataset?.editHotel) {
     const h = state.overview.hotels.find(x => x.id === Number(e.target.dataset.editHotel));
     if (h) openHotelModal(h);
-    return;
-  }
-
-  if (e.target.dataset?.delHotel) {
-    if (!confirm('确定删除这个酒店监控项及其历史记录？')) return;
-    await api(`/api/hotels/${e.target.dataset.delHotel}`, { method: 'DELETE' });
-    showToast('已删除');
-    await refreshAll();
     return;
   }
 
