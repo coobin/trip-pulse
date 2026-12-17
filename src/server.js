@@ -45,6 +45,8 @@ import {
   DB_PATH,
 } from './db.js';
 import { ensureFlyaiConfig, searchFlightsRaw, searchHotelsRaw } from './flyai.js';
+import { hotelUrl, searchCtripHotels, queryCtripHotel } from './ctrip-hotel.js';
+import { validateStay } from './hotel-input.js';
 import { searchLegs, validateFlight } from './flights.js';
 import { accountAction, status as accountStatus } from './ctrip-session.js';
 import { ctripUrl, clearPreview } from './ctrip.js';
@@ -82,7 +84,24 @@ function setupCron(expr) {
 }
 
 function enrichWatch(type, w) {
-  const stats = getWatchHistoryStats(type, w.id, w.revision);
+  if (type === 'hotel') {
+    const channels = w.channels.map(c => ({
+      ...c,
+      stats: formatStats(getWatchHistoryStats(type, w.id, c.revision, c.source)),
+      ctrip_url: c.source === 'ctrip' ? hotelUrl({ ...w, hotel_id: c.hotel_id }) : '',
+    }));
+    // 单平台旧客户端仍从顶层读取统计。
+    return { ...w, enabled: Boolean(w.enabled), channels, stats: channels[0]?.stats };
+  }
+  let ctrip_url = '';
+  try { ctrip_url = ctripUrl(w); } catch { /* 未映射的城市不能生成链接 */ }
+  return {
+    ...w, ctrip_url, enabled: Boolean(w.enabled),
+    stats: formatStats(getWatchHistoryStats(type, w.id, w.revision)),
+  };
+}
+
+function formatStats(stats) {
   const latestPrice = stats.latest_ok?.price ?? null;
   const prevPrice = stats.prev_ok?.price ?? null;
   const delta = latestPrice !== null && prevPrice !== null ? Number((latestPrice - prevPrice).toFixed(2)) : null;
@@ -94,31 +113,23 @@ function enrichWatch(type, w) {
       extra = {};
     }
   }
-  let ctrip_url = '';
-  if (type === 'flight') {
-    try { ctrip_url = ctripUrl(w); } catch { /* 未映射的城市不能生成链接 */ }
-  }
   return {
-    ...w, ctrip_url,
-    enabled: Boolean(w.enabled),
-    stats: {
-      total_checks: stats.total_checks,
-      ok_checks: stats.ok_checks,
-      min_price: stats.min_price,
-      max_price: stats.max_price,
-      latest_price: latestPrice,
-      prev_price: prevPrice,
-      delta,
-      latest_checked_at: stats.latest?.checked_at || null,
-      latest_ok_at: stats.latest_ok?.checked_at || null,
-      latest_status: stats.latest?.status || null,
-      latest_error: stats.latest?.error_msg || '',
-      latest_matched_name: stats.latest_ok?.matched_name || '',
-      latest_seats_left: stats.latest_ok?.seats_left ?? null,
-      latest_booking_url: stats.latest_ok?.booking_url || '',
-      extra,
-      series: stats.series,
-    },
+    total_checks: stats.total_checks,
+    ok_checks: stats.ok_checks,
+    min_price: stats.min_price,
+    max_price: stats.max_price,
+    latest_price: latestPrice,
+    prev_price: prevPrice,
+    delta,
+    latest_checked_at: stats.latest?.checked_at || null,
+    latest_ok_at: stats.latest_ok?.checked_at || null,
+    latest_status: stats.latest?.status || null,
+    latest_error: stats.latest?.error_msg || '',
+    latest_matched_name: stats.latest_ok?.matched_name || '',
+    latest_seats_left: stats.latest_ok?.seats_left ?? null,
+    latest_booking_url: stats.latest_ok?.booking_url || '',
+    extra,
+    series: stats.series,
   };
 }
 
@@ -175,13 +186,24 @@ app.post('/api/ctrip/session', (req,res) => {
 
 // 浏览器查价可能超过代理的单次请求超时。只在内存里短暂保留预览，巡检不读这里。
 const previews = new Map();
-app.get('/api/flights/legs/:id', (req, res) => {
+app.get(['/api/flights/legs/:id', '/api/hotels/preview/:id'], (req, res) => {
   res.set('Cache-Control','no-store');
   const job = previews.get(req.params.id);
   if (!job) return res.status(404).json({error:'预览已过期，请重新搜索'});
   if (!job.result) return res.status(202).json({pending:req.params.id, progress:job.progress});
   res.status(job.result.error ? 502 : 200).json(job.result);
 });
+
+function startPreview(res, run) {
+  if (previews.size >= 64) return res.status(429).json({error:'正在处理其他预览，请稍后再试'});
+  const id = randomUUID();
+  const job = {};
+  previews.set(id,job);
+  Promise.resolve().then(() => run(progress => { job.progress = progress; }))
+    .then(result => { job.result = result; }, err => { job.result = { error: err.message }; })
+    .finally(() => setTimeout(() => previews.delete(id), 90000).unref());
+  return res.status(202).json({pending:id});
+}
 
 // Flights CRUD
 app.post('/api/flights/legs', async (req,res) => {
@@ -193,13 +215,7 @@ app.post('/api/flights/legs', async (req,res) => {
   }
   try {
     if (req.body.async && source === 'ctrip') {
-      if (previews.size >= 64) return res.status(429).json({error:'正在处理其他预览，请稍后再试'});
-      const id = randomUUID();
-      const job = {};
-      previews.set(id,job);
-      searchLegs(q,out,undefined,progress => {job.progress = progress;}).then(result=>{job.result=result;}, err=>{job.result={error:err.message};})
-        .finally(()=>setTimeout(()=>previews.delete(id),90000).unref());
-      return res.status(202).json({pending:id});
+      return startPreview(res, progress => searchLegs(q, out, undefined, progress));
     }
     const result = await searchLegs(q,out);
     res.json(result);
@@ -279,37 +295,45 @@ app.delete('/api/flights/:id', (req, res) => {
 
 // Hotels CRUD + Live Preview
 app.post('/api/hotels/preview', async (req, res) => {
-  const { dest_name, keywords, check_in, check_out } = req.body || {};
-  if (!check_in || !check_out) {
-    return res.status(400).json({ error: '请先填写入住和离店日期' });
-  }
+  const { source = 'flyai', dest_name, keywords, check_in, check_out, hotel_id } = req.body || {};
+  const stay = { check_in, check_out, hotel_id: String(hotel_id || '') };
   try {
-    const items = await searchHotelsRaw({
-      dest_name: dest_name || '巴厘岛',
-      keywords: keywords || '',
-      check_in,
-      check_out,
-    });
-    res.json({ items: items.slice(0, 10) });
+    validateStay(stay);
+    if (!['ctrip','flyai'].includes(source)) throw Error('不支持该平台');
+    if (hotel_id) hotelUrl(stay);
+  } catch (err) { return res.status(400).json({ error: err.message }); }
+  const run = async () => {
+    if (source === 'ctrip') {
+      if (hotel_id) return { quote: await queryCtripHotel(stay) };
+      const items = await searchCtripHotels(String(keywords || '').trim());
+      return { items: items.map(it => ({ ...it, detailUrl: hotelUrl({ ...stay, hotel_id: it.hotel_id }) })) };
+    }
+    try {
+      const items = await searchHotelsRaw({ dest_name, keywords, check_in, check_out });
+      return { items: items.slice(0, 10).map(it => ({ ...it, hotel_id: it.shId })) };
+    } catch {
+      throw Error('飞猪酒店搜索失败，请检查平台授权或稍后重试');
+    }
+  };
+  if (req.body.async) return startPreview(res, run);
+  try { res.json(await run()); }
+  catch (err) { res.status(502).json({ error: err.message }); }
+});
+
+function saveHotel(req, res) {
+  const isNew = req.method === 'POST';
+  let saved;
+  try {
+    saved = isNew ? createHotelWatch(req.body || {}) : updateHotelWatch(Number(req.params.id), req.body || {});
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (err.code || err instanceof TypeError) return res.status(500).json({ error: '酒店监控写入失败' });
+    return res.status(400).json({ error: err.message });
   }
-});
-
-app.post('/api/hotels', (req, res) => {
-  const { name, check_in, check_out } = req.body || {};
-  if (!name || !check_in || !check_out) {
-    return res.status(400).json({ error: '酒店名称、入住日期、离店日期为必填项' });
-  }
-  const created = createHotelWatch(req.body);
-  res.status(201).json(enrichWatch('hotel', created));
-});
-
-app.put('/api/hotels/:id', (req, res) => {
-  const updated = updateHotelWatch(Number(req.params.id), req.body || {});
-  if (!updated) return res.status(404).json({ error: '未找到该酒店监控项' });
-  res.json(enrichWatch('hotel', updated));
-});
+  if (!saved) return res.status(404).json({ error: '未找到该酒店监控项' });
+  res.status(isNew ? 201 : 200).json(enrichWatch('hotel', saved));
+}
+app.post('/api/hotels', saveHotel);
+app.put('/api/hotels/:id', saveHotel);
 
 app.delete('/api/hotels/:id', (req, res) => {
   deleteHotelWatch(Number(req.params.id));
@@ -337,6 +361,9 @@ app.put('/api/settings', (req, res) => {
 app.post('/api/run-now', async (req, res) => {
   const { onlyType, onlyId } = req.body || {};
   try {
+    if (req.body?.async && onlyType === 'hotel' && Number.isSafeInteger(onlyId) && onlyId > 0) {
+      return startPreview(res, () => runCheckAll({ onlyType, onlyId }));
+    }
     const summary = await runCheckAll({ onlyType, onlyId });
     res.json(summary);
   } catch (err) {

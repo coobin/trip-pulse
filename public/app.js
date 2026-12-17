@@ -240,66 +240,7 @@ function renderOverview() {
         <button class="btn btn-primary" onclick="openHotelModal()">+ 添加第一家心仪酒店</button>
       </div>`;
   } else {
-    $('#hotelList').innerHTML = ov.hotels.map(h => {
-      const s = h.stats;
-      const hitTarget = h.target_price > 0 && s.latest_price !== null && s.latest_price <= h.target_price;
-      return `
-        <article class="card ${h.enabled ? '' : 'paused'}">
-          <div class="card-top">
-            <div>
-              <h3 class="card-title">${esc(h.name)}</h3>
-              <div class="card-meta">
-                ${h.area_tag ? `<span class="tag">${esc(h.area_tag)}</span>` : ''}
-                ${esc(h.dest_name)} · ${esc(h.check_in)} → ${esc(h.check_out)}
-              </div>
-            </div>
-            <div>
-              ${hitTarget ? '<span class="tag good">已达目标价</span>' : ''}
-              ${!h.enabled ? '<span class="tag warn">已暂停</span>' : ''}
-            </div>
-          </div>
-
-          <div class="price-row">
-            <div>
-              <span class="price-big">${fmtPrice(s.latest_price)}</span>
-              <span class="price-unit">/ 晚</span>
-            </div>
-            ${renderDelta(s.delta)}
-          </div>
-
-          <div class="kpi-strip">
-            <div>
-              <div class="kpi-label">历史最低</div>
-              <div class="kpi-val">${fmtPrice(s.min_price)}</div>
-            </div>
-            <div>
-              <div class="kpi-label">目标报警价</div>
-              <div class="kpi-val">${h.target_price > 0 ? fmtPrice(h.target_price) : '仅新低'}</div>
-            </div>
-            <div>
-              <div class="kpi-label">已记录次数</div>
-              <div class="kpi-val">${s.total_checks} 次</div>
-            </div>
-          </div>
-
-          ${s.latest_matched_name
-            ? `<div class="matched-box">飞猪匹配：${esc(s.latest_matched_name)}${s.extra?.star ? ` · ${esc(s.extra.star)}` : ''}</div>`
-            : (s.latest_error ? `<div class="matched-box" style="border-left-color:#c43d3d">${esc(s.latest_error)}</div>` : '')}
-
-          ${renderSvgChart(s.series, h.target_price)}
-
-          <div class="card-foot">
-            <span class="muted">${s.latest_checked_at ? `更新：${s.latest_checked_at.slice(5, 16)}` : '等待首次查价'}</span>
-            <div class="card-actions">
-              ${s.latest_booking_url ? `<a class="btn btn-sm btn-primary" href="${esc(s.latest_booking_url)}" target="_blank" rel="noopener">看房态</a>` : ''}
-              <button class="btn btn-sm btn-ghost" data-run-type="hotel" data-run-id="${h.id}">查一次</button>
-              <button class="btn btn-sm btn-ghost" data-edit-hotel="${h.id}">编辑</button>
-              <button class="btn btn-sm btn-danger" data-del-hotel="${h.id}">删</button>
-            </div>
-          </div>
-        </article>
-      `;
-    }).join('');
+    $('#hotelList').innerHTML = ov.hotels.map(renderHotelCard).join('');
   }
 
   // 更新筛选下拉框
@@ -321,7 +262,7 @@ function renderRecords() {
   const collapsed = [];
   const lastByWatch = new Map();
   for (const r of rows) {
-    const watchKey = `${r.watch_type}:${r.watch_id}:${r.revision}`;
+    const watchKey = `${r.watch_type}:${r.watch_id}:${r.source}:${r.revision}`;
     const sig = `${r.price ?? ''}|${r.matched_name || ''}|${r.seats_left ?? ''}|${r.status || ''}|${r.error_msg || ''}`;
     const prev = lastByWatch.get(watchKey);
     if (prev && prev._sig === sig) {
@@ -397,7 +338,7 @@ async function loadRecords() {
 
 // Modals
 function openModal(id) { $('#' + id).classList.remove('hidden'); }
-function closeModal(id) { if (id==='flightModal') flightPicker.cancel(); if (id==='ctripModal') ctripAccount.close(); $('#' + id).classList.add('hidden'); }
+function closeModal(id) { if (id==='hotelModal') hotelPicker.cancel(); if (id==='flightModal') flightPicker.cancel(); if (id==='ctripModal') ctripAccount.close(); $('#' + id).classList.add('hidden'); }
 
 function openFlightModal(item = null) {
   const form = $('#flightForm');
@@ -422,18 +363,17 @@ function openFlightModal(item = null) {
 window.openHotelModal = function openHotelModal(item = null) {
   const form = $('#hotelForm');
   form.reset();
-  $('#hotelPreviewBox').classList.add('hidden');
-  $('#hotelPreviewBox').innerHTML = '';
   $('#hotelModalTitle').textContent = item ? '编辑酒店监控' : '添加心仪酒店';
   form.id.value = item?.id || '';
   form.name.value = item?.name || '';
   form.dest_name.value = item?.dest_name || '巴厘岛';
   form.keywords.value = item?.keywords || '';
-  form.area_tag.value = item?.area_tag || 'Canggu';
+  form.area_tag.value = item?.area_tag ?? '';
   form.check_in.value = item?.check_in || '2027-04-10';
   form.check_out.value = item?.check_out || '2027-04-12';
   form.target_price.value = item?.target_price ?? 600;
   form.enabled.checked = item ? Boolean(item.enabled) : true;
+  hotelPicker.reset(item);
   openModal('hotelModal');
 };
 
@@ -463,11 +403,14 @@ document.addEventListener('click', async e => {
     btn.disabled = true;
     btn.textContent = '查价中…';
     try {
-      const run = await api('/api/run-now', {
-        method: 'POST',
-        body: JSON.stringify({ onlyType: btn.dataset.runType, onlyId: Number(btn.dataset.runId) }),
-      });
-      showToast(run.skipped ? run.message : run.results?.[0]?.error || '查价完成，已记录本次结果');
+      const run = btn.dataset.runType === 'hotel' ? await runHotel(Number(btn.dataset.runId)) :
+        await api('/api/run-now', {
+          method: 'POST',
+          body: JSON.stringify({ onlyType: btn.dataset.runType, onlyId: Number(btn.dataset.runId) }),
+        });
+      const message = btn.dataset.runType === 'hotel' ? hotelRunMessage(run) :
+        run.results?.[0]?.error || '查价完成，已记录本次结果';
+      showToast(run.skipped ? run.message : message);
       await refreshAll();
     } catch (err) {
       showToast('查价失败：' + err.message);
@@ -540,6 +483,7 @@ document.addEventListener('click', async e => {
       form.check_in.value = '2027-04-14';
       form.check_out.value = '2027-04-17';
     }
+    hotelPicker.invalidate();
     return;
   }
 
@@ -581,56 +525,29 @@ $('#btnOpenSettings').addEventListener('click', () => openSettingsModal());
 $('#filterType').addEventListener('change', () => { $('#filterWatch').value = ''; loadRecords(); });
 $('#filterWatch').addEventListener('change', () => loadRecords());
 
-$('#btnPreviewHotel').addEventListener('click', async () => {
-  const form = $('#hotelForm');
-  const box = $('#hotelPreviewBox');
-  const btn = $('#btnPreviewHotel');
-  btn.disabled = true;
-  btn.textContent = '搜索中…';
-  box.classList.remove('hidden');
-  box.innerHTML = `<div class="muted" style="padding:8px;">正在实时查询飞猪房源…</div>`;
-  try {
-    const res = await api('/api/hotels/preview', {
-      method: 'POST',
-      body: JSON.stringify({
-        dest_name: form.dest_name.value.trim(),
-        keywords: form.name.value.trim() || form.area_tag.value.trim(),
-        check_in: form.check_in.value,
-        check_out: form.check_out.value,
-      }),
-    });
-    if (!res.items?.length) {
-      box.innerHTML = `<div class="muted" style="padding:8px;">没搜到匹配房源，试试换英文/中文关键词或调整目的地（巴厘岛 / 吉利群岛 / 龙目岛）。</div>`;
-      return;
-    }
-    box.innerHTML = res.items.map((it, idx) => `
-      <div class="preview-item" data-pick-idx="${idx}">
-        <div>
-          <strong>${esc(it.name)}</strong>
-          <div class="muted">${esc(it.star || '')} ${esc(it.address || '')}</div>
-        </div>
-        <div class="num" style="color:var(--primary)">${it.price ? `¥${it.price}/晚` : esc(it.raw_price || '--')}</div>
-      </div>
-    `).join('');
-    box.querySelectorAll('.preview-item').forEach(el => {
-      el.addEventListener('click', () => {
-        const picked = res.items[Number(el.dataset.pickIdx)];
-        form.name.value = picked.name;
-        form.keywords.value = picked.name;
-        if (picked.price) {
-          form.target_price.value = Math.max(100, Math.floor((picked.price * 0.9) / 10) * 10);
-        }
-        box.classList.add('hidden');
-        showToast(`已填入「${picked.name}」，目标价默认设为当前价 9 折`);
-      });
-    });
-  } catch (err) {
-    box.innerHTML = `<div class="muted" style="padding:8px;color:var(--danger)">搜索失败：${esc(err.message)}</div>`;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '🔍 试搜预览';
-  }
+$('#btnPreviewHotel').addEventListener('click', () => hotelPicker.searchAll());
+$('#hotelPreviewBox').addEventListener('click', e => hotelPicker.click(e));
+$('#hotelForm').addEventListener('input', e => {
+  if (['flyai', 'ctrip'].includes(e.target.name)) hotelPicker.draw();
+  if (['name','keywords','dest_name','check_in','check_out'].includes(e.target.name)) hotelPicker.invalidate();
 });
+
+async function runHotel(id) {
+  let result = await api('/api/run-now', {
+    method: 'POST', body: JSON.stringify({ onlyType: 'hotel', onlyId: id, async: true }),
+  });
+  while (result.pending) {
+    await new Promise(resolve => setTimeout(resolve, 1800));
+    result = await api('/api/hotels/preview/' + result.pending);
+  }
+  return result;
+}
+
+function hotelRunMessage(run) {
+  if (run.skipped) return run.message;
+  return run.results.map(r => hotelPlatforms[r.source] + ' ' +
+    (r.status === 'ok' ? fmtPrice(r.price) + '/晚' : r.error || '暂无报价')).join(' · ') || '未找到酒店监控';
+}
 
 $('#flightForm').addEventListener('submit', async e => {
   e.preventDefault();
@@ -682,24 +599,32 @@ $('#hotelForm').addEventListener('submit', async e => {
     target_price: Number(f.target_price.value) || 0,
     enabled: f.enabled.checked,
   };
+  const submit = f.querySelector('[type=submit]');
+  const id = f.id.value;
+  let saved;
   try {
-    let saved;
-    if (f.id.value) {
-      saved = await api(`/api/hotels/${f.id.value}`, { method: 'PUT', body: JSON.stringify(payload) });
-    } else {
-      saved = await api('/api/hotels', { method: 'POST', body: JSON.stringify(payload) });
-    }
-    closeModal('hotelModal');
-    showToast('酒店已保存，正在抓取首次房价…');
-    await refreshAll();
-    // 新增酒店自动立即查一次
-    if (!f.id.value && saved?.id) {
-      await api('/api/run-now', { method: 'POST', body: JSON.stringify({ onlyType: 'hotel', onlyId: saved.id }) });
-      showToast('首轮房价已抓取并入库');
-      await refreshAll();
-    }
+    submit.disabled = true;
+    payload.channels = hotelPicker.payload();
+    saved = await api(id ? '/api/hotels/' + id : '/api/hotels', {
+      method: id ? 'PUT' : 'POST', body: JSON.stringify(payload),
+    });
   } catch (err) {
-    showToast('保存失败：' + err.message);
+    return showToast('保存失败：' + err.message);
+  } finally {
+    submit.disabled = false;
+  }
+  closeModal('hotelModal');
+  const check = saved.enabled && saved.channels.some(c => !c.stats.total_checks);
+  showToast(check ? '酒店已保存，正在查询房价…' : '酒店监控已保存');
+  await refreshAll();
+  if (check) {
+    try {
+      const run = await runHotel(saved.id);
+      showToast(hotelRunMessage(run), 5000);
+    } catch (err) {
+      showToast('酒店已保存，暂未取得查价结果：' + err.message);
+    }
+    await refreshAll();
   }
 });
 

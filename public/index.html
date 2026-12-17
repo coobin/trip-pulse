@@ -45,7 +45,7 @@
       <div class="section-head">
         <div>
           <h2>🏨 心仪酒店监控</h2>
-          <p class="muted">填入心仪酒店名即可每半小时记录房价走势，支持先「试搜预览」精准匹配房源</p>
+          <p class="muted">同一家酒店可同时追踪飞猪和携程，每晚报价和降价提醒按平台分开。</p>
         </div>
         <button class="btn btn-outline" id="btnAddHotel">+ 添加心仪酒店</button>
       </div>
@@ -196,20 +196,29 @@
             <input name="check_out" type="date" required value="2027-04-12" />
           </label>
         </div>
-        <label>酒店名称（中英文均可，可点右侧「试搜预览」直接挑选）
-          <div class="input-with-btn">
-            <input name="name" required placeholder="输入心仪酒店名或关键词，如 长谷雷加里别墅 / Aston" />
-            <button type="button" class="btn btn-outline" id="btnPreviewHotel">🔍 试搜预览</button>
-          </div>
-        </label>
-        <div id="hotelPreviewBox" class="preview-box hidden"></div>
+        <div class="hotel-sources">
+          <strong>监控平台</strong>
+          <label><input type="checkbox" name="flyai" checked />飞猪</label>
+          <label><input type="checkbox" name="ctrip" checked />携程</label>
+        </div>
         <div class="grid-2">
-          <label>搜索关键词（留空则同酒店名）
-            <input name="keywords" placeholder="默认自动使用酒店名" />
+          <label>酒店名称
+            <input name="name" required placeholder="输入中文或英文酒店名" />
           </label>
-          <label>每晚目标报警价 (¥，0 表示仅创新低提醒)
+          <label>搜索关键词（可选）
+            <input name="keywords" placeholder="默认使用酒店名称" />
+          </label>
+        </div>
+        <div class="hotel-search">
+          <span class="muted">按名称和地址核对，在每个平台选中同一家店。</span>
+          <button type="button" class="btn btn-outline" id="btnPreviewHotel">试搜预览</button>
+        </div>
+        <div id="hotelPreviewBox" aria-live="polite"></div>
+        <div class="hotel-target">
+          <label>每晚目标价（¥）
             <input name="target_price" type="number" min="0" value="600" />
           </label>
+          <span class="muted">各平台共用目标价。填 0 仅在该平台创新低时提醒。</span>
         </div>
         <label class="checkbox-row">
           <input name="enabled" type="checkbox" checked /> 启用定时监控
@@ -302,6 +311,7 @@
     </div>
   </div>
   <script src="/picker.js"></script>
+  <script src="/hotels.js"></script>
   <script src="/app.js"></script>
   <script src="/ctrip.js"></script>
 </body>

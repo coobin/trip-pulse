@@ -13,6 +13,7 @@ import {
 } from './db.js';
 import { queryFlightWatch, platform } from './flights.js';
 import { queryHotelWatch } from './flyai.js';
+import { queryCtripHotel } from './ctrip-hotel.js';
 import { notifyExpired } from './ctrip-session.js';
 import { sendBark } from './bark.js';
 
@@ -143,43 +144,36 @@ async function checkSingleFlight(watch, settings) {
   };
 }
 
-async function checkSingleHotel(watch, settings) {
-  const statsBefore = getWatchHistoryStats('hotel', watch.id);
-  const checkedAt = nowShanghaiISO();
+async function lookupHotel(watch, channel) {
+  if (channel.source === 'ctrip') return queryCtripHotel({ ...watch, hotel_id: channel.hotel_id });
+  return queryHotelWatch(watch, channel);
+}
+
+export async function checkHotelChannel(watch, channel, settings, {
+  lookup = lookupHotel, send = sendBark, checkedAt = nowShanghaiISO(),
+} = {}) {
+  const { source, revision } = channel;
+  const summary = { type: 'hotel', id: watch.id, source, name: watch.name };
+  const statsBefore = getWatchHistoryStats('hotel', watch.id, revision, source);
   let result;
-
   try {
-    result = await queryHotelWatch(watch);
+    result = await lookup(watch, channel);
   } catch (err) {
-    insertPriceRecord({
-      watch_type: 'hotel',
-      watch_id: watch.id,
-      watch_name: watch.name,
-      checked_at: checkedAt,
-      status: 'error',
-      error_msg: err.message,
-    });
-    return { type: 'hotel', id: watch.id, name: watch.name, status: 'error', error: err.message };
+    result = { status: 'error', error_msg: source === 'ctrip' && /^携程/.test(err.message)
+      ? err.message : platform(source) + '酒店查询失败，请检查平台授权或稍后再试' };
   }
 
-  insertPriceRecord({
-    watch_type: 'hotel',
-    watch_id: watch.id,
-    watch_name: watch.name,
-    checked_at: checkedAt,
-    price: result.price ?? null,
-    matched_name: result.matched_name || '',
-    seats_left: null,
-    extra_info: result.extra_info || {},
-    booking_url: result.booking_url || '',
-    status: result.status,
-    error_msg: result.error_msg || '',
-  });
-
-  if (result.status !== 'ok' || result.price === null) {
-    return { type: 'hotel', id: watch.id, name: watch.name, status: result.status, error: result.error_msg };
+  // 删除、取消平台或改期后丢弃查询中的旧结果。
+  const current = getHotelWatch(watch.id);
+  const active = current?.channels.find(c => c.source === source && c.revision === revision);
+  if (!active) return { ...summary, status: 'skipped', error: '监控条件已变更' };
+  insertPriceRecord({ ...result, watch_type: 'hotel', watch_id: watch.id, watch_name: current.name,
+    checked_at: checkedAt, source, revision });
+  if (result.status !== 'ok' || result.price == null) {
+    return { ...summary, status: result.status, error: result.error_msg };
   }
-
+  if (!current.enabled) return { ...summary, status: 'ok', price: result.price, alerted: false };
+  watch = { ...current, ...active };
   const reasons = [];
   const cooldownH = Number(settings.alert_cooldown_hours) || 6;
   const cooled = isCooldownExpired(watch.last_alert_at, cooldownH);
@@ -201,14 +195,14 @@ async function checkSingleHotel(watch, settings) {
   if (reasons.length > 0) {
     const prev = statsBefore.latest_ok?.price;
     const diffStr = prev !== undefined ? `（较上次 ${result.price - prev >= 0 ? '+' : ''}¥${result.price - prev}）` : '';
-    const title = `🏨 ${watch.name} ¥${result.price}/晚`;
+    const title = `🏨 ${platform(source)} · ${watch.name} ¥${result.price}/晚`;
     const body = [
       `触发原因：${reasons.join('、')}`,
       `日期：${watch.check_in} → ${watch.check_out}${watch.area_tag ? ` (${watch.area_tag})` : ''}`,
       `匹配房源：${result.matched_name} ¥${result.price}/晚${diffStr}`,
     ].join('\n');
 
-    const barkRes = await sendBark({
+    const barkRes = await send({
       barkUrl: settings.bark_url,
       title,
       body,
@@ -230,19 +224,21 @@ async function checkSingleHotel(watch, settings) {
     });
 
     if (barkRes.status === 'ok') {
-      markHotelAlerted(watch.id, result.price);
-      alerted = true;
+      alerted = markHotelAlerted(watch.id, source, revision, result.price);
     }
   }
 
   return {
-    type: 'hotel',
-    id: watch.id,
-    name: watch.name,
+    ...summary,
     status: 'ok',
     price: result.price,
     alerted,
   };
+}
+
+async function checkSingleHotel(watch, settings) {
+  const checkedAt = nowShanghaiISO();
+  return Promise.all(watch.channels.map(channel => checkHotelChannel(watch, channel, settings, { checkedAt })));
 }
 
 export async function runCheckAll({ onlyType, onlyId } = {}) {
@@ -260,7 +256,7 @@ export async function runCheckAll({ onlyType, onlyId } = {}) {
       if (w) results.push(await checkSingleFlight(w, settings));
     } else if (onlyType === 'hotel' && onlyId) {
       const w = getHotelWatch(Number(onlyId));
-      if (w) results.push(await checkSingleHotel(w, settings));
+      if (w) results.push(...await checkSingleHotel(w, settings));
     } else {
       const flights = listFlightWatches().filter(w => w.enabled);
       for (const w of flights) {
@@ -268,7 +264,7 @@ export async function runCheckAll({ onlyType, onlyId } = {}) {
       }
       const hotels = listHotelWatches().filter(w => w.enabled);
       for (const w of hotels) {
-        results.push(await checkSingleHotel(w, settings));
+        results.push(...await checkSingleHotel(w, settings));
       }
     }
 

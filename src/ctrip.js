@@ -373,66 +373,68 @@ export function clearPreview() {
     .catch(() => {});
   lastPreview = null;
 }
-export function searchCtrip(query, outKey, backKeys, progress = () => {}) {
-  const key = JSON.stringify([currentAccount().version, ctripUrl(query), outKey, backKeys]);
+export function queueCtrip(key, run, progress = () => {}) {
   if (pending.has(key)) return pending.get(key);
   if (pending.size >= 8) throw Error('携程查询繁忙，请稍后再试');
   progress('正在等待携程查询');
-  const job = queue
-    .then(async () => {
-      const { storage, version, expired } = currentAccount();
-      if (expired) throw expireLogin(version);
-      const idle = lastPreview;
-      const reuse =
-        idle &&
-        idle.version === version &&
-        outKey &&
-        !backKeys &&
-        idle.url === ctripUrl(query) &&
-        !idle.page.isClosed();
-      if (reuse) {
-        clearTimeout(idle.timer);
-        lastPreview = null;
-      } else clearPreview();
-      progress('正在打开携程页面');
-      const page = reuse ? idle.page : await openPage(storage);
-      const close = () =>
-        page
-          .context()
-          .close()
-          .catch(() => {});
-      const timer = setTimeout(close, outKey && query.back_date ? 330000 : 180000);
-      try {
-        progress(outKey && query.back_date ? '正在查询可搭配的返程' : '正在读取携程航班和报价');
-        let result = await browseCtrip(page, query, outKey, backKeys, reuse, version);
-        if (result.missingOutbound && currentAccount().version === version) {
-          progress('携程列表已更新，正在重新匹配所选去程');
-          await page.waitForTimeout(2500);
-          result = await browseCtrip(page, query, outKey, backKeys, false, version);
-        }
-        if (result.incomplete) throw Error(result.message);
-        if (storage) await refreshSession(page, version);
-        if (currentAccount().version !== version) throw Error('携程登录状态已变化，请重新搜索');
-        if (!outKey && query.back_date && result.items.length && process.platform === 'linux') {
-          lastPreview = {
-            page,
-            version,
-            url: result.url,
-            timer: setTimeout(clearPreview, 300000),
-          };
-        }
-        return result;
-      } catch (err) {
-        if (/^携程/.test(err.message)) throw err;
-        if (err.name === 'TimeoutError' || page.isClosed()) throw Error(timeout);
-        throw Error(unavailable);
-      } finally {
-        clearTimeout(timer);
-        if (lastPreview?.page !== page) await close();
-      }
-    })
-    .finally(() => pending.delete(key));
+  const job = queue.then(run).finally(() => pending.delete(key));
   pending.set(key, job);
   queue = job.catch(() => {});
   return job;
+}
+
+export function searchCtrip(query, outKey, backKeys, progress = () => {}) {
+  const key = JSON.stringify([currentAccount().version, ctripUrl(query), outKey, backKeys]);
+  return queueCtrip(key, async () => {
+    const { storage, version, expired } = currentAccount();
+    if (expired) throw expireLogin(version);
+    const idle = lastPreview;
+    const reuse =
+      idle &&
+      idle.version === version &&
+      outKey &&
+      !backKeys &&
+      idle.url === ctripUrl(query) &&
+      !idle.page.isClosed();
+    if (reuse) {
+      clearTimeout(idle.timer);
+      lastPreview = null;
+    } else clearPreview();
+    progress('正在打开携程页面');
+    const page = reuse ? idle.page : await openPage(storage);
+    const close = () =>
+      page
+        .context()
+        .close()
+        .catch(() => {});
+    const timer = setTimeout(close, outKey && query.back_date ? 330000 : 180000);
+    try {
+      progress(outKey && query.back_date ? '正在查询可搭配的返程' : '正在读取携程航班和报价');
+      let result = await browseCtrip(page, query, outKey, backKeys, reuse, version);
+      if (result.missingOutbound && currentAccount().version === version) {
+        progress('携程列表已更新，正在重新匹配所选去程');
+        await page.waitForTimeout(2500);
+        result = await browseCtrip(page, query, outKey, backKeys, false, version);
+      }
+      if (result.incomplete) throw Error(result.message);
+      if (storage) await refreshSession(page, version);
+      if (currentAccount().version !== version) throw Error('携程登录状态已变化，请重新搜索');
+      if (!outKey && query.back_date && result.items.length && process.platform === 'linux') {
+        lastPreview = {
+          page,
+          version,
+          url: result.url,
+          timer: setTimeout(clearPreview, 300000),
+        };
+      }
+      return result;
+    } catch (err) {
+      if (/^携程/.test(err.message)) throw err;
+      if (err.name === 'TimeoutError' || page.isClosed()) throw Error(timeout);
+      throw Error(unavailable);
+    } finally {
+      clearTimeout(timer);
+      if (lastPreview?.page !== page) await close();
+    }
+  }, progress);
 }

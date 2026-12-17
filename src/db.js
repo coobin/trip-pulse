@@ -1,3 +1,4 @@
+import { normalizeHotel } from './hotel-input.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -264,65 +265,107 @@ export function markFlightAlerted(id, price, seats) {
 }
 
 // --- Hotels ---
+// 每家酒店共用日期和目标价，各平台独立保留匹配、历史轮次和提醒冷却。
+db.exec(`
+  CREATE TABLE IF NOT EXISTS hotel_channels (
+    watch_id INTEGER NOT NULL REFERENCES hotel_watches(id) ON DELETE CASCADE,
+    source TEXT NOT NULL CHECK(source IN ('flyai','ctrip')),
+    hotel_id TEXT NOT NULL DEFAULT '',
+    hotel_name TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    revision INTEGER NOT NULL DEFAULT 0,
+    last_alert_price REAL,
+    last_alert_at TEXT,
+    PRIMARY KEY (watch_id, source)
+  );
+  INSERT INTO hotel_channels(watch_id,source,hotel_name,last_alert_price,last_alert_at)
+    SELECT id,'flyai',name,last_alert_price,last_alert_at FROM hotel_watches w
+    WHERE NOT EXISTS (SELECT 1 FROM hotel_channels c WHERE c.watch_id=w.id);
+`);
+
+function hotelRow(row) {
+  if (!row) return row;
+  const channels = db.prepare(`
+    SELECT source, hotel_id, hotel_name, revision, last_alert_price, last_alert_at
+    FROM hotel_channels WHERE watch_id=? AND active=1 ORDER BY source DESC
+  `).all(row.id);
+  return { ...row, channels };
+}
+
 export function listHotelWatches() {
-  return db.prepare('SELECT * FROM hotel_watches ORDER BY id ASC').all();
+  return db.prepare('SELECT * FROM hotel_watches ORDER BY id ASC').all().map(hotelRow);
 }
 
 export function getHotelWatch(id) {
-  return db.prepare('SELECT * FROM hotel_watches WHERE id = ?').get(id);
+  return hotelRow(db.prepare('SELECT * FROM hotel_watches WHERE id = ?').get(id));
+}
+
+function transaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function saveHotel(data, old) {
+  const { name, dest_name, area_tag, keywords, check_in, check_out, target_price, enabled } = data;
+  const values = [name, dest_name, keywords, area_tag, check_in, check_out, target_price, Number(enabled)];
+  return transaction(() => {
+    let id = old?.id;
+    if (old) {
+      db.prepare(`UPDATE hotel_watches SET name=?, dest_name=?, keywords=?, area_tag=?,
+        check_in=?, check_out=?, target_price=?, enabled=? WHERE id=?`).run(...values, id);
+      db.prepare('UPDATE hotel_channels SET active=0 WHERE watch_id=?').run(id);
+    } else {
+      id = db.prepare(`INSERT INTO hotel_watches
+        (name,dest_name,keywords,area_tag,check_in,check_out,target_price,enabled,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?)`).run(...values, nowShanghaiISO()).lastInsertRowid;
+    }
+    const changed = old && ['check_in','check_out','dest_name'].some(k => old[k] !== data[k]);
+    if (changed) {
+      db.prepare(`UPDATE hotel_channels SET revision=revision+1, last_alert_at=NULL,
+        last_alert_price=NULL WHERE watch_id=?`).run(id);
+    }
+    for (const c of data.channels) {
+      const prev = db.prepare('SELECT * FROM hotel_channels WHERE watch_id=? AND source=?').get(id,c.source);
+      const reset = !changed && prev && (prev.hotel_id !== c.hotel_id ||
+        (!c.hotel_id && (prev.hotel_name !== c.hotel_name || old.keywords !== keywords)));
+      db.prepare(`INSERT INTO hotel_channels(watch_id,source,hotel_id,hotel_name,revision,last_alert_at,last_alert_price)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT(watch_id,source) DO UPDATE SET active=1,
+        hotel_id=excluded.hotel_id, hotel_name=excluded.hotel_name, revision=excluded.revision,
+        last_alert_at=excluded.last_alert_at, last_alert_price=excluded.last_alert_price`)
+        .run(id, c.source, c.hotel_id, c.hotel_name, (prev?.revision ?? 0) + (reset ? 1 : 0),
+          reset ? null : prev?.last_alert_at ?? null, reset ? null : prev?.last_alert_price ?? null);
+    }
+    return getHotelWatch(id);
+  });
 }
 
 export function createHotelWatch(data) {
-  const name = data.name.trim();
-  const res = db.prepare(`
-    INSERT INTO hotel_watches
-      (name, dest_name, keywords, area_tag, check_in, check_out, target_price, enabled, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    name,
-    (data.dest_name || '巴厘岛').trim(),
-    (data.keywords || name).trim(),
-    (data.area_tag || '').trim(),
-    data.check_in.trim(),
-    data.check_out.trim(),
-    Number(data.target_price) || 0,
-    data.enabled === false ? 0 : 1,
-    nowShanghaiISO()
-  );
-  return getHotelWatch(res.lastInsertRowid);
+  return saveHotel(normalizeHotel(data));
 }
 
 export function updateHotelWatch(id, data) {
-  const cur = getHotelWatch(id);
-  if (!cur) return null;
-  db.prepare(`
-    UPDATE hotel_watches SET
-      name = ?, dest_name = ?, keywords = ?, area_tag = ?,
-      check_in = ?, check_out = ?, target_price = ?, enabled = ?
-    WHERE id = ?
-  `).run(
-    (data.name ?? cur.name).trim(),
-    (data.dest_name ?? cur.dest_name).trim(),
-    (data.keywords ?? cur.keywords).trim(),
-    (data.area_tag ?? cur.area_tag ?? '').trim(),
-    (data.check_in ?? cur.check_in).trim(),
-    (data.check_out ?? cur.check_out).trim(),
-    data.target_price !== undefined ? Number(data.target_price) || 0 : cur.target_price,
-    data.enabled !== undefined ? (data.enabled ? 1 : 0) : cur.enabled,
-    id
-  );
-  return getHotelWatch(id);
+  const old = getHotelWatch(id);
+  return old ? saveHotel(normalizeHotel({ ...old, ...data }), old) : null;
 }
 
 export function deleteHotelWatch(id) {
-  db.prepare('DELETE FROM price_records WHERE watch_type = ? AND watch_id = ?').run('hotel', id);
-  db.prepare('DELETE FROM hotel_watches WHERE id = ?').run(id);
+  transaction(() => {
+    db.prepare("DELETE FROM price_records WHERE watch_type='hotel' AND watch_id=?").run(id);
+    db.prepare('DELETE FROM hotel_watches WHERE id=?').run(id);
+  });
 }
 
-export function markHotelAlerted(id, price) {
-  db.prepare(
-    'UPDATE hotel_watches SET last_alert_price = ?, last_alert_at = ? WHERE id = ?'
-  ).run(price, nowShanghaiISO(), id);
+export function markHotelAlerted(id, source, revision, price) {
+  return db.prepare(`UPDATE hotel_channels SET last_alert_price=?, last_alert_at=?
+    WHERE watch_id=? AND source=? AND active=1 AND revision=?`)
+    .run(price, nowShanghaiISO(), id, source, revision).changes > 0;
 }
 
 // --- Records ---
@@ -347,7 +390,10 @@ export function insertPriceRecord(rec) {
   return res.lastInsertRowid;
 }
 
-export function getWatchHistoryStats(watchType, watchId, revision = 0) {
+export function getWatchHistoryStats(watchType, watchId, revision = 0, source = null) {
+  const params = [watchType, watchId, revision];
+  const filter = source ? ' AND source = ?' : '';
+  if (source) params.push(source);
   const agg = db.prepare(`
     SELECT
       COUNT(*) AS total_checks,
@@ -355,32 +401,32 @@ export function getWatchHistoryStats(watchType, watchId, revision = 0) {
       MIN(CASE WHEN status = 'ok' AND price IS NOT NULL THEN price END) AS min_price,
       MAX(CASE WHEN status = 'ok' AND price IS NOT NULL THEN price END) AS max_price
     FROM price_records
-    WHERE watch_type = ? AND watch_id = ? AND revision = ?
-  `).get(watchType, watchId, revision);
+    WHERE watch_type = ? AND watch_id = ? AND revision = ?${filter}
+  `).get(...params);
 
   const recentOk = db.prepare(`
     SELECT id, checked_at, price, matched_name, seats_left, extra_info, booking_url
     FROM price_records
-    WHERE watch_type = ? AND watch_id = ? AND revision = ? AND status = 'ok' AND price IS NOT NULL
+    WHERE watch_type = ? AND watch_id = ? AND revision = ?${filter} AND status = 'ok' AND price IS NOT NULL
     ORDER BY id DESC
     LIMIT 2
-  `).all(watchType, watchId, revision);
+  `).all(...params);
 
   const latestAny = db.prepare(`
     SELECT id, checked_at, price, matched_name, seats_left, extra_info, booking_url, status, error_msg
     FROM price_records
-    WHERE watch_type = ? AND watch_id = ? AND revision = ?
+    WHERE watch_type = ? AND watch_id = ? AND revision = ?${filter}
     ORDER BY id DESC
     LIMIT 1
-  `).get(watchType, watchId, revision);
+  `).get(...params);
 
   const series = db.prepare(`
     SELECT checked_at, price, seats_left
     FROM price_records
-    WHERE watch_type = ? AND watch_id = ? AND revision = ? AND status = 'ok' AND price IS NOT NULL
+    WHERE watch_type = ? AND watch_id = ? AND revision = ?${filter} AND status = 'ok' AND price IS NOT NULL
     ORDER BY id DESC
     LIMIT 120
-  `).all(watchType, watchId, revision).reverse();
+  `).all(...params).reverse();
 
   return {
     total_checks: agg.total_checks || 0,

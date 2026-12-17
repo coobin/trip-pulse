@@ -325,11 +325,11 @@ export async function searchHotelsRaw({ dest_name, keywords, check_in, check_out
     score: it.score || '',
     detailUrl: it.detailUrl || '',
     mainPic: it.mainPic || '',
-    shId: it.shId || '',
+    shId: String(it.shId || ''),
   }));
 }
 
-export async function queryHotelWatch(watch) {
+export async function queryHotelWatch(watch, channel) {
   const items = await searchHotelsRaw({
     dest_name: watch.dest_name,
     keywords: watch.keywords || watch.name,
@@ -337,36 +337,22 @@ export async function queryHotelWatch(watch) {
     check_out: watch.check_out,
   });
 
-  const valid = items.filter(it => it.price !== null);
-  if (!valid.length) {
-    return {
-      status: 'empty',
-      error_msg: items.length ? '酒店价格被隐藏（请检查 FLYAI_API_KEY）' : '未搜到匹配酒店或该日期无房',
-    };
+  return matchFlyaiHotel(items, channel);
+}
+
+export function matchFlyaiHotel(items, channel) {
+  const normalize = name => String(name || '').toLowerCase().replace(/\s/g, '');
+  const matches = items.filter(it => channel.hotel_id
+    ? String(it.shId) === channel.hotel_id
+    : normalize(it.name) === normalize(channel.hotel_name));
+  if (matches.length !== 1) {
+    return { status: 'empty', error_msg: matches.length ? '有多家同名酒店，请重新选店' : '未匹配到指定飞猪酒店或该日期无房' };
   }
-
-  const targetLower = watch.name.toLowerCase();
-  const exact = valid.find(it => it.name.toLowerCase().includes(targetLower) || targetLower.includes(it.name.toLowerCase()));
-  const chosen = exact || valid[0];
-
+  const chosen = matches[0];
+  if (!(chosen.price > 0)) return { status: 'empty', error_msg: '飞猪未显示有效房价，请检查授权或房态' };
   return {
-    status: 'ok',
-    price: chosen.price,
-    seats_left: null,
-    matched_name: chosen.name,
-    booking_url: chosen.detailUrl,
-    extra_info: {
-      exact_match: Boolean(exact),
-      star: chosen.star,
-      address: chosen.address,
-      score: chosen.score,
-      mainPic: chosen.mainPic,
-      alternatives: valid.slice(0, 4).map(h => ({
-        name: h.name,
-        price: h.price,
-        star: h.star,
-        detailUrl: h.detailUrl,
-      })),
-    },
+    status: 'ok', price: chosen.price, matched_name: chosen.name, booking_url: chosen.detailUrl,
+    extra_info: { exact_match: true, hotel_id: chosen.shId, star: chosen.star, address: chosen.address,
+      score: chosen.score, mainPic: chosen.mainPic },
   };
 }
