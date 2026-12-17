@@ -72,7 +72,7 @@ test('单程和普通文字按钮仍可读，不能把订票按钮当成选为�
   assert.equal(readCards([mockCard(null, { printed, action: '选为去程' })], selection), 'clicked');
 });
 
-test('第 13 张去程卡片延迟出现，查价仍能选中目标并只匹配指定返程', async (t) => {
+test('去程候选从 24 增至 33 条，第 13 张卡片延迟超过 20 秒后仍能正确选中', async (t) => {
   const { EventEmitter } = await import('node:events');
   const { browseCtrip } = await import('../src/ctrip.js');
   const { matchQuote } = await import('../src/flights.js');
@@ -90,16 +90,29 @@ test('第 13 张去程卡片延迟出现，查价仍能选中目标并只匹配�
     selection: { out: selection.key, backs: ['MF892+MF8831@00:30'] },
   };
   page.url = () => 'https://flights.ctrip.com/online/list/round-csx-dps';
-  page.goto = async () => ({ status: () => 200, ok: () => true });
+  let clock = 0;
+  t.mock.method(Date, 'now', () => clock);
+  const batch = (count) => page.emit('response', {
+    url: () => 'https://flights.ctrip.com/international/search/api/search/batchSearch',
+    status: () => 200,
+    json: async () => ({ data: { flightItineraryList: Array(count).fill({}) } }),
+  });
+  page.goto = async () => {
+    batch(24);
+    return { status: () => 200, ok: () => true };
+  };
   page.waitForFunction = async () => {};
-  page.waitForTimeout = async () => {};
+  page.waitForTimeout = async (ms) => {
+    clock += ms;
+    if (clock === 2400) batch(33);
+  };
   page.locator = () => ({
     count: async () => 12,
     evaluateAll: async (fn, options) => {
       if (options.scroll) scrolls.push(options.scroll);
       const nodes = chosen.button.clicks
         ? [inbound]
-        : scrolls.length < 5
+        : clock < 27000 || !scrolls.includes('up')
           ? firstBatch
           : [...firstBatch, chosen];
       return fn(nodes, { ...options, scroll: false });
@@ -114,4 +127,37 @@ test('第 13 张去程卡片延迟出现，查价仍能选中目标并只匹配�
     query.selection.backs,
   );
   assert.equal(matchQuote(query, result).status, 'ok');
+});
+
+test('未命中时区分页面加载不完整和完整列表中没有目标，不用相似航班代替', async (t) => {
+  const { EventEmitter } = await import('node:events');
+  const { browseCtrip } = await import('../src/ctrip.js');
+  const query = { origin: '长沙', destination: '巴厘岛', dep_date: '2027-04-10', back_date: '2027-04-18' };
+  let clock = 0;
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(console, 'warn', () => {});
+  for (const expected of [33, 1]) {
+    const page = new EventEmitter();
+    page.url = () => 'https://flights.ctrip.com/online/list/round-csx-dps';
+    page.goto = async () => {
+      page.emit('response', {
+        url: () => 'https://flights.ctrip.com/international/search/api/search/batchSearch',
+        status: () => 200,
+        json: async () => ({ data: { flightItineraryList: Array(expected).fill({}) } }),
+      });
+      return { status: () => 200, ok: () => true };
+    };
+    const other = mockCard(out.replace('TR280', 'TR282'));
+    page.waitForFunction = async () => {};
+    page.waitForTimeout = async (ms) => { clock += ms; };
+    page.locator = () => ({
+      count: async () => 1,
+      evaluateAll: async (fn, options) => fn([other], { ...options, scroll: false }),
+    });
+    const result = await browseCtrip(page, query, selection.key, [], null, 'test');
+    assert.equal(result.missingOutbound, true);
+    assert.equal(Boolean(result.incomplete), expected > 1);
+    assert.equal(other.button.clicks, 0);
+    assert.deepEqual(result.items, []);
+  }
 });

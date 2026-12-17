@@ -148,7 +148,8 @@ export function readCards(nodes, { stage, outbound = [], key, action, scroll }) 
   if (action) return 'stale';
   if (scroll && nodes.length) {
     // 页面可能在异步刷新后才绑定滚动事件，交替移动到最后一卡和页底。
-    if (scroll === 'bottom') window.scrollTo(0, document.documentElement.scrollHeight);
+    if (scroll === 'up') window.scrollBy(0, -Math.max(window.innerHeight, 600));
+    else if (scroll === 'bottom') window.scrollTo(0, document.documentElement.scrollHeight);
     else {
       nodes.at(-1).scrollIntoView({ block: 'center' });
       window.scrollBy(0, 450);
@@ -157,7 +158,7 @@ export function readCards(nodes, { stage, outbound = [], key, action, scroll }) 
   return { rows: result, count: nodes.length };
 }
 
-async function readList(page, date, round, stage, wanted = [], version, outbound = []) {
+async function readList(page, date, round, stage, wanted = [], version, outbound = [], batch = null) {
   const cards = page.locator(CARD);
   try {
     await page.waitForFunction(
@@ -198,24 +199,33 @@ async function readList(page, date, round, stage, wanted = [], version, outbound
   let lastChange = started,
     previous = '',
     items = [];
-  for (let pass = 0; pass < 36; pass++) {
+  for (let pass = 0; pass < 52; pass++) {
+    // 底部已经可见时，重复滚到同一位置不会触发后续懒加载。先回滚再下拉。
+    const stalled = wanted.length && Date.now() - lastChange >= 6000;
     const { rows, count } = await cards.evaluateAll(readCards, {
       stage,
       outbound,
-      scroll: pass % 2 ? 'bottom' : 'last',
+      scroll: stalled && pass % 3 === 0 ? 'up' : pass % 2 ? 'bottom' : 'last',
     });
     const parsed = rows
       .map((r) => parseCard(r, date, round))
       .filter(Boolean)
       .sort((a, b) => a.price - b.price);
     items = parsed.filter((leg, i) => parsed.findIndex((other) => other.key === leg.key) === i);
+    if (batch) {
+      batch.rendered = count;
+      batch.parsed = parsed.length;
+    }
     if (wanted.length && wanted.every((key) => items.some((item) => item.key === key))) break;
-    const signature = count + ':' + items.map((i) => i.key).join(',');
+    const signature = [batch?.expected, count, ...items.map((i) => i.key)].join(':');
     if (signature !== previous) {
       previous = signature;
       lastChange = Date.now();
     }
-    if (Date.now() - lastChange >= (wanted.length ? 16000 : 12000) || Date.now() - started >= 60000) break;
+    // 接口批次与卡片不是严格一一对应。数量只用于调节等待，不用作匹配或定价依据。
+    const moreLikely = batch && (batch.expected > count || parsed.length < count);
+    const quietLimit = !wanted.length ? 12000 : moreLikely ? 40000 : 20000;
+    if (Date.now() - lastChange >= quietLimit || Date.now() - started >= 70000) break;
     await page.waitForTimeout(1200);
   }
   if (!items.length) throw Error(unavailable);
@@ -252,7 +262,7 @@ async function expandLeg(page, leg, stage, outbound = []) {
   return true;
 }
 
-// 携程会在要求登录时渲染“未找到航班”。接口只用于判定访问状态，报价仍来自可见卡片。
+// 携程会在要求登录时渲染“未找到航班”。接口只用于判定访问状态和跟踪去程批次大小，报价仍来自可见卡片。
 export async function browseCtrip(
   page,
   query,
@@ -262,16 +272,22 @@ export async function browseCtrip(
   version = currentAccount().version,
 ) {
   const responses = [];
+  const batch = { expected: 0, rendered: 0, parsed: 0, readingOutbound: true };
   let denied = false,
     restricted = false;
   const inspect = (response) => {
     const url = new URL(response.url());
     if (url.origin !== 'https://flights.ctrip.com' || !url.pathname.endsWith('/search/batchSearch')) return;
     if ([403, 429, 432].includes(response.status())) restricted = true;
+    const outboundResponse = batch.readingOutbound;
     responses.push(
       response
         .json()
         .then((body) => {
+          const itineraries = body?.data?.flightItineraryList;
+          if (outboundResponse && Array.isArray(itineraries)) {
+            batch.expected = Math.max(batch.expected, itineraries.length);
+          }
           if (body?.data?.needUserLogin === true) denied = true;
           if (body?.data?.needVerify === true || /安全验证|操作频繁/.test(body?.msg)) restricted = true;
         })
@@ -280,7 +296,16 @@ export async function browseCtrip(
   };
   page.on('response', inspect);
   try {
-    const result = await readJourney(page, query, outKey, backKeys, previous, version);
+    const result = await readJourney(page, query, outKey, backKeys, previous, version, batch);
+    if (result.missingOutbound) {
+      await Promise.all(responses);
+      const { expected, rendered, parsed } = batch;
+      console.warn('[ctrip] 去程未匹配', { expected, rendered, parsed, reason: result.reason });
+      if (expected > rendered || parsed < rendered || result.reason === 'stale') {
+        result.incomplete = true;
+        result.message = '携程去程列表未能完整核实，本次未取得报价，可稍后重查';
+      }
+    }
     if (!result.items.length && !result.message)
       result.message = '携程当前未找到符合条件的航班，请更改日期或购票方式';
     return result;
@@ -292,7 +317,7 @@ export async function browseCtrip(
   }
 }
 
-async function readJourney(page, query, outKey, backKeys, previous, version) {
+async function readJourney(page, query, outKey, backKeys, previous, version, batch) {
   const url = ctripUrl(query);
   const round = Boolean(query.back_date);
   if (!previous) {
@@ -307,14 +332,18 @@ async function readJourney(page, query, outKey, backKeys, previous, version) {
     round ? 'out' : 'single',
     outKey ? [outKey] : [],
     version,
+    [],
+    batch,
   );
+  batch.readingOutbound = false;
   if (!outKey) return { items: outs, url };
   const out = structuredClone(outs.find((o) => o.key === outKey));
   const missing = {
     items: [],
     url,
     missingOutbound: true,
-    message: '携程列表已更新，未找到所选去程，请重试或更换去程',
+    reason: out ? 'stale' : 'not-found',
+    message: '携程本轮未匹配所选去程，可稍后重查',
   };
   if (!out || !(await expandLeg(page, out, round ? 'out' : 'single'))) return missing;
   if (!round) return { items: [out], out, url };
@@ -378,8 +407,10 @@ export function searchCtrip(query, outKey, backKeys, progress = () => {}) {
         let result = await browseCtrip(page, query, outKey, backKeys, reuse, version);
         if (result.missingOutbound && currentAccount().version === version) {
           progress('携程列表已更新，正在重新匹配所选去程');
+          await page.waitForTimeout(2500);
           result = await browseCtrip(page, query, outKey, backKeys, false, version);
         }
+        if (result.incomplete) throw Error(result.message);
         if (storage) await refreshSession(page, version);
         if (currentAccount().version !== version) throw Error('携程登录状态已变化，请重新搜索');
         if (!outKey && query.back_date && result.items.length && process.platform === 'linux') {
