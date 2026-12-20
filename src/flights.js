@@ -3,6 +3,10 @@ import { queryFlightWatch as queryLegacy, searchFlightsRaw } from './flyai.js';
 
 export const platform = (source) => (source === 'ctrip' ? '携程' : '飞猪');
 
+export function isSeatsMonitoringEnabled(threshold) {
+  return Number(threshold) > 0;
+}
+
 export function validateFlight(data) {
   const { source = 'flyai', selection, back_date, combo_mode, origin, destination, dep_date } = data;
   if (!['ctrip', 'flyai'].includes(source)) throw Error('不支持的监控平台');

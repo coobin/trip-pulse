@@ -149,7 +149,8 @@ function renderOverview() {
       const s = f.stats;
       const fresh = s.latest_status === 'ok';
       const hitTarget = fresh && f.target_price > 0 && s.latest_price !== null && s.latest_price <= f.target_price;
-      const lowSeats = fresh && f.low_seats_threshold > 0 && s.latest_seats_left !== null && s.latest_seats_left <= f.low_seats_threshold;
+      const seatsMonitoring = Number(f.low_seats_threshold) > 0;
+      const lowSeats = fresh && seatsMonitoring && s.latest_seats_left !== null && s.latest_seats_left <= f.low_seats_threshold;
       const topOpts = (s.extra?.top_options || []).slice(0, 4);
       const topHtml = topOpts.length
         ? `<details class="options-details">
@@ -200,8 +201,8 @@ function renderOverview() {
               <div class="kpi-val">${f.target_price > 0 ? fmtPrice(f.target_price) : '仅新低'}</div>
             </div>
             <div>
-              <div class="kpi-label">余票 / 已查</div>
-              <div class="kpi-val">${fresh && s.latest_seats_left !== null ? `${s.latest_seats_left} 张` : '--'} · ${s.total_checks}次</div>
+              <div class="kpi-label">${seatsMonitoring ? '余票 / 已查' : '余票监控 / 已查'}</div>
+              <div class="kpi-val">${seatsMonitoring ? (fresh && s.latest_seats_left !== null ? `${s.latest_seats_left} 张` : '--') : '关闭'} · ${s.total_checks}次</div>
             </div>
           </div>
 

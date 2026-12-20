@@ -11,7 +11,7 @@ import {
   markHotelAlerted,
   nowShanghaiISO,
 } from './db.js';
-import { queryFlightWatch, platform } from './flights.js';
+import { queryFlightWatch, platform, isSeatsMonitoringEnabled } from './flights.js';
 import { queryHotelWatch } from './flyai.js';
 import { queryCtripHotel } from './ctrip-hotel.js';
 import { notifyExpired } from './ctrip-session.js';
@@ -32,6 +32,7 @@ function isCooldownExpired(lastAlertAt, cooldownHours) {
   if (Number.isNaN(ts)) return true;
   return Date.now() - ts >= cooldownHours * 3600 * 1000;
 }
+
 
 async function checkSingleFlight(watch, settings) {
   const statsBefore = getWatchHistoryStats('flight', watch.id, watch.revision);
@@ -85,7 +86,7 @@ async function checkSingleFlight(watch, settings) {
   }
 
   const lowSeats =
-    watch.low_seats_threshold > 0 &&
+    isSeatsMonitoringEnabled(watch.low_seats_threshold) &&
     result.seats_left !== null &&
     result.seats_left <= watch.low_seats_threshold;
   if (settings.notify_on_low_seats === 'true' && lowSeats) {

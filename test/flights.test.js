@@ -4,13 +4,18 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { matchQuote, validateFlight } from '../src/flights.js';
+import { matchQuote, validateFlight, isSeatsMonitoringEnabled } from '../src/flights.js';
 import { ctripUrl, parseCard } from '../src/ctrip.js';
 
 const leg = (key, price) => ({ key, price, segments: [], url: 'https://example.com/' + key });
 const out = leg('MF8334+MF891@14:00', 2100);
 const b1 = leg('MF892+MF8831@00:30', 2500);
 const b2 = leg('MF892+MF8247@00:30', 2300);
+test('余票阈值为 0 时只监控价格', () => {
+  assert.equal(isSeatsMonitoringEnabled(0), false);
+  assert.equal(isSeatsMonitoringEnabled('0'), false);
+  assert.equal(isSeatsMonitoringEnabled(3), true);
+});
 const q = {
   origin: '长沙',
   destination: '巴厘岛',
