@@ -201,8 +201,8 @@ function renderOverview() {
               <div class="kpi-val">${f.target_price > 0 ? fmtPrice(f.target_price) : '仅新低'}</div>
             </div>
             <div>
-              <div class="kpi-label">${seatsMonitoring ? '余票 / 已查' : '余票监控 / 已查'}</div>
-              <div class="kpi-val">${seatsMonitoring ? (fresh && s.latest_seats_left !== null ? `${s.latest_seats_left} 张` : '--') : '关闭'} · ${s.total_checks}次</div>
+              <div class="kpi-label">余票 / 已查</div>
+              <div class="kpi-val">${fresh && s.latest_seats_left !== null ? `${s.latest_seats_left} 张` : '--'} · ${s.total_checks}次</div>
             </div>
           </div>
 
