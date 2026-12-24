@@ -270,6 +270,7 @@ export async function browseCtrip(
   backKeys,
   previous,
   version = currentAccount().version,
+  progress = () => {},
 ) {
   const responses = [];
   const batch = { expected: 0, rendered: 0, parsed: 0, readingOutbound: true };
@@ -296,7 +297,7 @@ export async function browseCtrip(
   };
   page.on('response', inspect);
   try {
-    const result = await readJourney(page, query, outKey, backKeys, previous, version, batch);
+    const result = await readJourney(page, query, outKey, backKeys, previous, version, batch, progress);
     if (result.missingOutbound) {
       await Promise.all(responses);
       const { expected, rendered, parsed } = batch;
@@ -317,7 +318,7 @@ export async function browseCtrip(
   }
 }
 
-async function readJourney(page, query, outKey, backKeys, previous, version, batch) {
+async function readJourney(page, query, outKey, backKeys, previous, version, batch, progress) {
   const url = ctripUrl(query);
   const round = Boolean(query.back_date);
   if (!previous) {
@@ -325,6 +326,7 @@ async function readJourney(page, query, outKey, backKeys, previous, version, bat
     checkAccess('', response?.status());
     if (!response?.ok() || new URL(page.url()).hostname === 'passport.ctrip.com') throw Error(unavailable);
   }
+  progress(outKey ? '正在核对所选去程' : '正在读取携程航班和报价');
   const outs = await readList(
     page,
     query.dep_date,
@@ -352,6 +354,7 @@ async function readJourney(page, query, outKey, backKeys, previous, version, bat
     .evaluateAll(readCards, { stage: 'out', key: outKey, action: 'choose' });
   if (state === 'stale') return missing;
   if (state !== 'clicked') throw Error('携程未能识别选为去程按钮，请重试');
+  progress('正在获取可搭配的返程和往返报价');
   const items = await readList(page, query.back_date, true, 'back', backKeys, version, out.numbers);
   const chosen = items.find((i) => backKeys?.includes(i.key));
   if (chosen && !(await expandLeg(page, chosen, 'back', out.numbers)))
@@ -409,12 +412,11 @@ export function searchCtrip(query, outKey, backKeys, progress = () => {}) {
         .catch(() => {});
     const timer = setTimeout(close, outKey && query.back_date ? 330000 : 180000);
     try {
-      progress(outKey && query.back_date ? '正在查询可搭配的返程' : '正在读取携程航班和报价');
-      let result = await browseCtrip(page, query, outKey, backKeys, reuse, version);
+      let result = await browseCtrip(page, query, outKey, backKeys, reuse, version, progress);
       if (result.missingOutbound && currentAccount().version === version) {
         progress('携程列表已更新，正在重新匹配所选去程');
         await page.waitForTimeout(2500);
-        result = await browseCtrip(page, query, outKey, backKeys, false, version);
+        result = await browseCtrip(page, query, outKey, backKeys, false, version, progress);
       }
       if (result.incomplete) throw Error(result.message);
       if (storage) await refreshSession(page, version);

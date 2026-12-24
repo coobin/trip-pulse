@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { getPreview, startPreview } from './previews.js';
 import path from 'node:path';
 import express from 'express';
 import { authelia } from './authelia.js';
@@ -185,25 +185,7 @@ app.post('/api/ctrip/session', (req,res) => {
 });
 
 // 浏览器查价可能超过代理的单次请求超时。只在内存里短暂保留预览，巡检不读这里。
-const previews = new Map();
-app.get(['/api/flights/legs/:id', '/api/hotels/preview/:id'], (req, res) => {
-  res.set('Cache-Control','no-store');
-  const job = previews.get(req.params.id);
-  if (!job) return res.status(404).json({error:'预览已过期，请重新搜索'});
-  if (!job.result) return res.status(202).json({pending:req.params.id, progress:job.progress});
-  res.status(job.result.error ? 502 : 200).json(job.result);
-});
-
-function startPreview(res, run) {
-  if (previews.size >= 64) return res.status(429).json({error:'正在处理其他预览，请稍后再试'});
-  const id = randomUUID();
-  const job = {};
-  previews.set(id,job);
-  Promise.resolve().then(() => run(progress => { job.progress = progress; }))
-    .then(result => { job.result = result; }, err => { job.result = { error: err.message }; })
-    .finally(() => setTimeout(() => previews.delete(id), 90000).unref());
-  return res.status(202).json({pending:id});
-}
+app.get(['/api/flights/legs/:id', '/api/hotels/preview/:id'], getPreview);
 
 // Flights CRUD
 app.post('/api/flights/legs', async (req,res) => {
@@ -215,7 +197,7 @@ app.post('/api/flights/legs', async (req,res) => {
   }
   try {
     if (req.body.async && source === 'ctrip') {
-      return startPreview(res, progress => searchLegs(q, out, undefined, progress));
+      return startPreview(res, progress => searchLegs(q, out, undefined, progress), { flight: true });
     }
     const result = await searchLegs(q,out);
     res.json(result);

@@ -34,7 +34,11 @@ async function api(url, opts = {}) {
     // 会话到期时重新从首页进入认证，不重放保存或删除操作。
     window.location.replace('/');
   }
-  if (!res.ok) throw new Error(data.error || data.responseText || `请求失败 (${res.status})`);
+  if (!res.ok) {
+    const error = new Error(data.error || data.responseText || `请求失败 (${res.status})`);
+    error.code = data.code;
+    throw error;
+  }
   return data;
 }
 

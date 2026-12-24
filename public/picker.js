@@ -14,6 +14,41 @@ const flightPicker = (() => {
     mode,
     choosing;
   let targetTouched = false;
+  let wakePoll, controller;
+  const quotes = {};
+  function cancel() {
+    version++;
+    controller?.abort();
+    wakePoll?.();
+    mode = '';
+  }
+
+  // 只有一个轮询循环。多个恢复事件只唤醒当前等待，不并发创建新任务。
+  function resume() {
+    if (document.hidden || !navigator.onLine) return;
+    if (busy) wakePoll?.();
+    else refreshExpired();
+  }
+  document.addEventListener('visibilitychange', resume);
+  for (const event of ['pageshow', 'online', 'focus']) window.addEventListener(event, resume);
+
+  function waitForPoll(delay) {
+    return new Promise(resolve => {
+      const wake = () => {
+        clearTimeout(timer);
+        wakePoll = null;
+        resolve();
+      };
+      const timer = document.hidden || !navigator.onLine ? null : setTimeout(wake, delay);
+      wakePoll = wake;
+    });
+  }
+
+  function refreshExpired() {
+    if (busy || !quotes[mode] || Date.now() < quotes[mode].expiresAt || !box.querySelector('.leg-list')) return false;
+    load(mode, undefined, true);
+    return true;
+  }
   form.target_price.addEventListener('input', () => {
     targetTouched = true;
   });
@@ -52,12 +87,13 @@ const flightPicker = (() => {
   }
 
   function reset(initial = null) {
-    version++;
+    cancel();
+    delete quotes.out;
+    delete quotes.back;
     selection = initial;
     outs = backs = google = [];
     picked = null;
     choosing = false;
-    mode = '';
     setBusy(false);
     sync();
     box.innerHTML = initial
@@ -104,7 +140,7 @@ const flightPicker = (() => {
   }
   const total = (leg) => (split() ? picked.price : 0) + leg.price;
 
-  function showList() {
+  function showList(removed = [], previous = {}) {
     const isBack = mode === 'back';
     const list = isBack ? backs : outs;
     box.innerHTML = `${
@@ -116,10 +152,14 @@ const flightPicker = (() => {
     }
       <div class="pick-head"><b>${isBack ? '选择返程 · 可多选' : '选择去程'}　${list.length} 个方案</b>
         <select class="select-sm" aria-label="航班排序" id="legSort"><option value="price">低价优先</option><option value="time">早班优先</option><option value="direct">直飞优先</option></select></div>
+      ${quotes[mode] ? `<small class="muted">报价时间 ${new Date(quotes[mode].quotedAt).toLocaleString('zh-CN', { hour12: false })} · 预览保留 15 分钟</small>` : ''}
+      ${removed.length ? `<div class="quote-error">本次未找到原选返程 ${esc(removed.join(' / '))}，请重新确认。</div>` : ''}
       <input id="filterLeg" aria-label="筛选航班" placeholder="筛选航司、航班号或中转地">
       <div id="pickTotal"></div><div class="leg-list"></div>`;
     const filter = box.querySelector('#filterLeg'),
       sort = box.querySelector('#legSort');
+    filter.value = previous.filter || '';
+    sort.value = previous.sort || 'price';
     function renderRows() {
       const sorted = list
         .map((l, i) => ({ l, i }))
@@ -165,54 +205,95 @@ const flightPicker = (() => {
       : '<p class="muted">勾选能接受的返程，系统只监控选中组合的最低价。</p>';
   }
 
-  async function load(stage, token) {
+  async function load(stage, token, refreshing = false) {
     const q = query();
     if (!q.origin || !q.destination || !q.dep_date || (round() && (!q.back_date || q.back_date < q.dep_date))) {
       showToast('请填写城市和有效的出发、返程日期');
       return;
     }
-    const request = ++version;
+    const previous = refreshing ? {
+      filter: box.querySelector('#filterLeg')?.value,
+      sort: box.querySelector('#legSort')?.value,
+    } : undefined;
+    cancel();
+    const request = version;
+    controller = new AbortController();
+    const { signal } = controller;
     setBusy(true);
     mode = stage;
     const compareOnly = stage === 'google';
     if (!compareOnly) {
       choosing = true;
-      if (stage === 'out') selection = null;
+      if (stage === 'out') {
+        selection = picked = null;
+        outs = backs = [];
+        delete quotes.back;
+      }
+      delete quotes[stage];
       sync();
     }
     const label = compareOnly ? 'Google Flights' : q.source === 'ctrip' ? '携程' : '飞猪';
     const selectedOut = stage === 'back' && picked
       ? `<div class="chosen"><b>已选去程 · ${esc(form.dep_date.value)}</b>${legText(picked)}</div>`
       : '';
-    box.innerHTML = selectedOut + `<p class="chosen" data-progress>正在查询${label}${stage === 'back' ? '可搭配的返程' : '航班'}…</p>`;
+    box.innerHTML = selectedOut + '<p class="chosen" data-progress></p>';
     const start = Date.now();
-    let progress;
-    const timer = setInterval(() => {
+    let progress, retried = refreshing;
+    function updateProgress() {
       const line = box.querySelector('[data-progress]');
       if (request !== version || !line) return;
       line.textContent =
+        (retried ? '预览已过期，已自动重查 · ' : '') +
         (progress || '正在查询' +
         label +
         (stage === 'back' ? '可搭配的返程' : '航班')) +
         '… 已等待 ' +
         Math.floor((Date.now() - start) / 1000) +
         ' 秒';
-    }, 1000);
+    }
+    updateProgress();
+    const timer = setInterval(updateProgress, 1000);
+    const body = JSON.stringify({
+      ...q,
+      async: true,
+      out: stage === 'back' ? picked.key : undefined,
+      departure_token: token,
+    });
+    const submit = () => api(compareOnly ? '/api/flights/compare' : '/api/flights/legs', {
+      method: 'POST', body, signal,
+    });
     try {
-      let data = await api(compareOnly ? '/api/flights/compare' : '/api/flights/legs', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...q,
-          async: true,
-          out: stage === 'back' ? picked.key : undefined,
-          departure_token: token,
-        }),
-      });
+      let data = await submit();
+      let sentAt;
+      let pollFailed = false;
       while (data.pending) {
+        if (signal.aborted) return;
         progress = data.progress;
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        if (request !== version) return;
-        data = await api('/api/flights/legs/' + data.pending);
+        await waitForPoll(1500);
+        if (signal.aborted) return;
+        if (document.hidden || !navigator.onLine) continue;
+        sentAt = Date.now();
+        try {
+          data = await api('/api/flights/legs/' + data.pending, { signal });
+          pollFailed = false;
+          // 恢复页面时浏览器可能刚交付一条休眠前的响应。
+          if (data.remainingMs == null || Date.now() < sentAt + data.remainingMs) continue;
+        } catch (err) {
+          if (signal.aborted) return;
+          // 恢复网络时仅重试读取同一任务，不重新发起查价。
+          if (err instanceof TypeError && !pollFailed) {
+            pollFailed = true;
+            continue;
+          }
+          if (err.code !== 'PREVIEW_EXPIRED') throw err;
+        }
+        if (compareOnly || q.source !== 'ctrip' || retried) throw Error('预览已过期，请手动重试');
+        if (document.hidden || !navigator.onLine) await waitForPoll(0);
+        if (signal.aborted) return;
+        retried = true;
+        progress = '';
+        updateProgress();
+        data = await submit();
       }
       if (request !== version) return;
       if (!data.items?.length) throw Error(data.message || '暂无可用方案，请更改日期或购票方式');
@@ -229,16 +310,23 @@ const flightPicker = (() => {
             )
             .join('')}</div>`;
       } else {
+        if (data.quotedAt) quotes[stage] = { quotedAt: data.quotedAt, expiresAt: sentAt + data.remainingMs };
+        let removed = [];
         if (stage === 'out') outs = data.items;
         else {
+          if (data.out?.key !== picked.key) throw Error('所选去程已变化，请重新确认');
           backs = data.items;
           picked = data.out;
+          const available = new Set(backs.map(b => b.key));
+          removed = selection.backs.filter(key => !available.has(key));
+          selection.backs = selection.backs.filter(key => available.has(key));
         }
-        showList();
+        showList(removed, previous);
         box.scrollIntoView({ block: 'start' });
       }
     } catch (err) {
       if (request !== version) return;
+      if (stage === 'back') backs = [];
       box.innerHTML = selectedOut + `<div class="quote-error">${esc(err.message)}
         ${!compareOnly && q.source === 'ctrip' && /登录/.test(err.message) ? '<button type="button" class="btn btn-sm btn-outline" data-ctrip>管理携程登录</button>' : ''}
         ${stage === 'back' ? '<button type="button" class="btn btn-sm btn-primary" data-retry>重试返程</button> <button type="button" class="btn btn-sm btn-outline" data-change>更换去程</button>' : ''}
@@ -259,6 +347,7 @@ const flightPicker = (() => {
       if (choosing && outs.length) {
         mode = picked && backs.length ? 'back' : 'out';
         showList();
+        refreshExpired();
       } else reset(selection);
       return;
     }
@@ -269,8 +358,10 @@ const flightPicker = (() => {
       backs = [];
       mode = 'out';
       showList();
+      refreshExpired();
       return;
     }
+    if (refreshExpired()) return;
     if (mode === 'out') {
       picked = outs[data.leg];
       selection = { out: picked.key, backs: [] };
@@ -286,16 +377,16 @@ const flightPicker = (() => {
       summary();
     }
   });
-  search.onclick = () => {
-    outs = backs = [];
-    picked = null;
-    load('out');
-  };
+  search.onclick = () => load('out');
   compare.onclick = () => load('google');
 
   function payload() {
     const q = query();
-    if (busy) return null;
+    if (busy || refreshExpired()) return null;
+    if (choosing && round() && !backs.length) {
+      showToast('请先查询并确认返程');
+      return null;
+    }
     if ((q.source === 'ctrip' || choosing || selection) && (!selection || (round() && !selection.backs.length))) {
       showToast('请先选定去程和可接受的返程');
       return null;
@@ -310,8 +401,6 @@ const flightPicker = (() => {
   return {
     init,
     payload,
-    cancel: () => {
-      version++;
-    },
+    cancel,
   };
 })();
