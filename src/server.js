@@ -130,6 +130,7 @@ function formatStats(stats) {
     latest_booking_url: stats.latest_ok?.booking_url || '',
     extra,
     series: stats.series,
+    ...(stats.free && { free: stats.free }),
   };
 }
 

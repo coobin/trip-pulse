@@ -367,7 +367,8 @@ body {
   box-shadow: var(--shadow);
 }
 
-.filter-row { display: flex; gap: 8px; }
+.filter-row { display: flex; gap: 8px; max-width:100%; }
+#filterWatch { min-width:0; text-overflow:ellipsis }
 
 .select-sm {
   padding: 6px 10px;
@@ -623,7 +624,7 @@ body {
   flex-direction:row; align-items:center; gap:6px; padding:7px 16px;
   border:1px solid var(--border); border-radius:8px; cursor:pointer;
 }
-.hotel-sources label:has(:checked), .hotel-option.selected, .hotel-rate.lower { background:var(--primary-soft); color:var(--primary-hover) }
+.hotel-sources label:has(:checked), .hotel-option.selected { background:var(--primary-soft); color:var(--primary-hover) }
 .hotel-sources label:has(:checked) { border-color:var(--primary) }
 #hotelForm input[type=checkbox] { accent-color:var(--primary); margin:0 }
 .hotel-target label { width:135px; flex:none }
@@ -644,6 +645,12 @@ body {
 .rate-price small { font-size:12px; font-weight:400 }
 .hotel-rate details { margin-top:5px }
 .hotel-rate .rate-line { gap:5px }
+.free-rate { background:var(--primary-soft); color:var(--primary-hover); padding:8px 10px; margin:8px 0; border-radius:8px; font-size:13px }
+.free-rate .rate-line { justify-content:space-between; gap:5px }
+.free-rate .deadline { font-size:12px; font-weight:600; margin-top:3px; }
+.free-rate .deadline span { display:block; font-weight:400 }
+.hotel-rate > .muted { margin-top:3px }
+.hotel-options > .muted { font-size:12px; margin-top:6px }
 @media(max-width:640px) {
   #hotelModal { padding:8px; grid-template-columns:minmax(0,1fr) }
   #hotelModal .modal-card { padding:16px; max-height:94dvh }

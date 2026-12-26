@@ -173,35 +173,38 @@ export async function checkHotelChannel(watch, channel, settings, {
   if (result.status !== 'ok' || result.price == null) {
     return { ...summary, status: result.status, error: result.error_msg };
   }
-  if (!current.enabled) return { ...summary, status: 'ok', price: result.price, alerted: false };
+  const free = source === 'ctrip' ? result.extra_info?.free_cancel : null;
+  const quote = { ...summary, status: 'ok', price: result.price, alerted: false };
+  if (!Number.isFinite(free?.price) || free.price <= 0 || !(Date.parse(free.until) > Date.now())) return quote;
+  quote.free_cancel = free;
+  if (!current.enabled) return quote;
   watch = { ...current, ...active };
   const reasons = [];
-  const cooldownH = Number(settings.alert_cooldown_hours) || 6;
-  const cooled = isCooldownExpired(watch.last_alert_at, cooldownH);
-
-  const isNewLow = statsBefore.min_price !== null && result.price < statsBefore.min_price;
-  if (settings.notify_on_new_low === 'true' && isNewLow) {
-    reasons.push(`创历史新低（原最低 ¥${statsBefore.min_price}/晚）`);
+  const { price, until } = free;
+  const history = statsBefore.free;
+  if (settings.notify_on_new_low === 'true' && history.min_price !== null && price < history.min_price) {
+    reasons.push(`免费取消价创历史新低（原最低 ¥${history.min_price}/晚）`);
   }
 
-  const belowTarget = watch.target_price > 0 && result.price <= watch.target_price;
-  if (settings.notify_on_target === 'true' && belowTarget) {
-    const furtherDrop = watch.last_alert_price !== null && result.price < watch.last_alert_price;
-    if (watch.last_alert_price === null || furtherDrop || cooled) {
-      reasons.push(`低于目标价 ¥${watch.target_price}/晚`);
+  if (settings.notify_on_target === 'true' && watch.target_price > 0 && price <= watch.target_price) {
+    const first = watch.last_alert_kind !== 'free_cancel' || watch.last_alert_price === null;
+    const cooled = isCooldownExpired(watch.last_alert_at, Number(settings.alert_cooldown_hours) || 6);
+    if (first || price < watch.last_alert_price || cooled) {
+      reasons.push(`免费取消价达到目标 ¥${watch.target_price}/晚`);
     }
   }
 
-  let alerted = false;
   if (reasons.length > 0) {
-    const prev = statsBefore.latest_ok?.price;
-    const diffStr = prev !== undefined ? `（较上次 ${result.price - prev >= 0 ? '+' : ''}¥${result.price - prev}）` : '';
-    const title = `🏨 ${platform(source)} · ${watch.name} ¥${result.price}/晚`;
+    const delta = history.latest_price === null ? null : Number((price - history.latest_price).toFixed(2));
+    const diffStr = delta === null ? '' : `（较上次可退价 ${delta >= 0 ? '+' : '-'}¥${Math.abs(delta)}）`;
+    const title = `🏨 ${platform(source)} · ${watch.name} 免费取消 ¥${price}/晚`;
     const body = [
+      `${until.slice(0, 16).replace('T', ' ')} 前可免费取消（酒店当地时间 UTC${until.slice(19)}）`,
+      [free.room, free.meal, free.price_type].filter(Boolean).join(' · '),
+      `入住：${watch.check_in} → ${watch.check_out}${watch.area_tag ? ` (${watch.area_tag})` : ''}`,
+      `匹配房源：${result.matched_name} ¥${price}/晚${diffStr}`,
       `触发原因：${reasons.join('、')}`,
-      `日期：${watch.check_in} → ${watch.check_out}${watch.area_tag ? ` (${watch.area_tag})` : ''}`,
-      `匹配房源：${result.matched_name} ¥${result.price}/晚${diffStr}`,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     const barkRes = await send({
       barkUrl: settings.bark_url,
@@ -225,16 +228,11 @@ export async function checkHotelChannel(watch, channel, settings, {
     });
 
     if (barkRes.status === 'ok') {
-      alerted = markHotelAlerted(watch.id, source, revision, result.price);
+      quote.alerted = markHotelAlerted(watch.id, source, revision, price);
     }
   }
 
-  return {
-    ...summary,
-    status: 'ok',
-    price: result.price,
-    alerted,
-  };
+  return quote;
 }
 
 async function checkSingleHotel(watch, settings) {

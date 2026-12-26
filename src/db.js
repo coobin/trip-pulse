@@ -283,10 +283,15 @@ db.exec(`
     WHERE NOT EXISTS (SELECT 1 FROM hotel_channels c WHERE c.watch_id=w.id);
 `);
 
+// 保留旧起价的推送记录，新策略只沿用免费取消价的冷却。
+if (!db.prepare('PRAGMA table_info(hotel_channels)').all().some(c => c.name === 'last_alert_kind')) {
+  db.exec("ALTER TABLE hotel_channels ADD COLUMN last_alert_kind TEXT NOT NULL DEFAULT 'standard'");
+}
+
 function hotelRow(row) {
   if (!row) return row;
   const channels = db.prepare(`
-    SELECT source, hotel_id, hotel_name, revision, last_alert_price, last_alert_at
+    SELECT source, hotel_id, hotel_name, revision, last_alert_price, last_alert_at, last_alert_kind
     FROM hotel_channels WHERE watch_id=? AND active=1 ORDER BY source DESC
   `).all(row.id);
   return { ...row, channels };
@@ -363,7 +368,7 @@ export function deleteHotelWatch(id) {
 }
 
 export function markHotelAlerted(id, source, revision, price) {
-  return db.prepare(`UPDATE hotel_channels SET last_alert_price=?, last_alert_at=?
+  return db.prepare(`UPDATE hotel_channels SET last_alert_price=?, last_alert_at=?, last_alert_kind='free_cancel'
     WHERE watch_id=? AND source=? AND active=1 AND revision=?`)
     .run(price, nowShanghaiISO(), id, source, revision).changes > 0;
 }
@@ -428,7 +433,25 @@ export function getWatchHistoryStats(watchType, watchId, revision = 0, source = 
     LIMIT 120
   `).all(...params).reverse();
 
+  // 历史起价和免费取消价各自统计。没有符合条件套餐的轮次不参与免费取消价比较。
+  let free = null;
+  if (watchType === 'hotel' && source === 'ctrip') {
+    const rows = db.prepare(`
+      SELECT checked_at, json_extract(extra_info, '$.free_cancel.price') AS price,
+        MIN(json_extract(extra_info, '$.free_cancel.price')) OVER () AS minimum
+      FROM price_records
+      WHERE watch_type = ? AND watch_id = ? AND revision = ?${filter} AND status = 'ok'
+        AND json_valid(extra_info) AND json_extract(extra_info, '$.free_cancel.price') > 0
+      ORDER BY id DESC LIMIT 120
+    `).all(...params);
+    free = {
+      min_price: rows[0]?.minimum ?? null,
+      latest_price: rows[0]?.price ?? null,
+      series: rows.map(({ checked_at, price }) => ({ checked_at, price })).reverse(),
+    };
+  }
   return {
+    free,
     total_checks: agg.total_checks || 0,
     ok_checks: agg.ok_checks || 0,
     min_price: agg.min_price ?? null,
@@ -488,8 +511,13 @@ export function exportRecordsCsv() {
     const s = v === null || v === undefined ? '' : String(v);
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
+  headers.push('免费取消价(CNY/晚)', '免费取消截止时间(酒店当地时间含时区)', '免费取消房型', '免费取消餐食');
   const lines = [headers.join(',')];
   for (const r of rows) {
+    let free;
+    if (r.watch_type === 'hotel' && r.source === 'ctrip') {
+      try { free = JSON.parse(r.extra_info)?.free_cancel; } catch { /* 旧记录没有套餐信息 */ }
+    }
     lines.push([
       r.id,
       r.watch_type === 'flight' ? '机票' : '酒店',
@@ -502,6 +530,7 @@ export function exportRecordsCsv() {
       r.status,
       r.error_msg,
       r.booking_url,
+      free?.price, free?.until, free?.room, free?.meal,
     ].map(esc).join(','));
   }
   return '\uFEFF' + lines.join('\r\n');

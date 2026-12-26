@@ -268,12 +268,16 @@ function renderRecords() {
   const lastByWatch = new Map();
   for (const r of rows) {
     const watchKey = `${r.watch_type}:${r.watch_id}:${r.source}:${r.revision}`;
-    const sig = `${r.price ?? ''}|${r.matched_name || ''}|${r.seats_left ?? ''}|${r.status || ''}|${r.error_msg || ''}`;
+    let free;
+    if (r.watch_type === 'hotel' && r.source === 'ctrip') {
+      try { free = JSON.parse(r.extra_info)?.free_cancel; } catch { /* 旧记录无取消信息 */ }
+    }
+    const sig = `${r.price ?? ''}|${r.matched_name || ''}|${r.seats_left ?? ''}|${r.status || ''}|${r.error_msg || ''}|${JSON.stringify(free)}`;
     const prev = lastByWatch.get(watchKey);
     if (prev && prev._sig === sig) {
       prev._count += 1;
     } else {
-      const entry = { ...r, _sig: sig, _count: 1 };
+      const entry = { ...r, free, _sig: sig, _count: 1 };
       collapsed.push(entry);
       lastByWatch.set(watchKey, entry);
     }
@@ -283,8 +287,9 @@ function renderRecords() {
       <td class="num">${esc(r.checked_at)}${r._count > 1 ? `<div class="muted" style="font-size:11px;">连续 ${r._count} 次无变化</div>` : ''}</td>
       <td>${r.watch_type === 'flight' ? '<span class="tag">机票</span>' : '<span class="tag good">酒店</span>'}</td>
       <td>${r.source==='ctrip'?'携程':'飞猪'} · ${esc(r.watch_name)}</td>
-      <td class="num">${fmtPrice(r.price)}</td>
-      <td class="wrap">${esc(r.matched_name || r.error_msg || '--')}</td>
+      <td class="num">${fmtPrice(r.price)}${r.free ? `<div>免费取消 ${fmtPrice(r.free.price)}</div>` : ''}</td>
+      <td class="wrap">${esc(r.matched_name || r.error_msg || '--')}
+        ${r.free ? `<div class="muted">${esc(hotelRateDetail(r.free))} · ${esc(hotelDeadline(r.free.until))}</div>` : ''}</td>
       <td class="num">${r.seats_left !== null && r.seats_left !== undefined ? r.seats_left : '--'}</td>
       <td>${r.status === 'ok' ? '<span class="tag good">成功</span>' : `<span class="tag danger">${esc(r.status)}</span>`}</td>
       <td>${r.booking_url ? `<a href="${esc(r.booking_url)}" target="_blank" rel="noopener">预订</a>` : '--'}</td>
@@ -551,7 +556,8 @@ async function runHotel(id) {
 function hotelRunMessage(run) {
   if (run.skipped) return run.message;
   return run.results.map(r => hotelPlatforms[r.source] + ' ' +
-    (r.status === 'ok' ? fmtPrice(r.price) + '/晚' : r.error || '暂无报价')).join(' · ') || '未找到酒店监控';
+    (r.status === 'ok' ? '最低 ' + fmtPrice(r.price) + '/晚' +
+      (r.free_cancel ? '，免费取消 ' + fmtPrice(r.free_cancel.price) + '/晚' : '') : r.error || '暂无报价')).join(' · ') || '未找到酒店监控';
 }
 
 $('#flightForm').addEventListener('submit', async e => {

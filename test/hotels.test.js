@@ -43,6 +43,50 @@ test('取可订含税均价，不把儿童计价标记误判为不可订，不�
   assert.throws(()=>roomQuote({saleRoomMap:{}}),/报价/);
 });
 
+function refundableRoom(price, patch = {}, desc = '04月05日 13:00前') {
+  const step = {
+    ladderType: 'Free', currentPolicy: true, policyTitle: '免费取消',
+    customCurrencyPrice: {amount: 0}, originCurrencyPrice: {amount: 0},
+    hotelLocalDeadline: '2027-04-05T13:00:00+08:00', deadline: '/Date(1806901200000+0800)/',
+    localTimeDesc: desc, ...patch,
+  };
+  return { name:'标准双床房', bookingStatusInfo:{isBooking:true}, mealInfo:{title:'2份早餐'},
+    priceInfo:{price, currency:'CNY'}, cancelInfo:{ title:'当地时间' + desc + '可免费取消',
+      ladderDetailInfo:[step, {currentPolicy:false,ladderType:'Full'}] } };
+}
+
+test('携程最低价与免费取消套餐分开，收费、失效、信息矛盾和仅有标题的套餐不入选', () => {
+  const now = Date.parse('2027-04-01T00:00:00Z');
+  const standard = {...refundableRoom(446),name:'标准双人间',cancelInfo:{title:'不可取消'}};
+  const bad = [
+    {currentPolicy:false}, {ladderType:'Partial'}, {customCurrencyPrice:{amount:1}},
+    {originCurrencyPrice:{amount:0.01}}, {customCurrencyPrice:null}, {hotelLocalDeadline:''},
+    {hotelLocalDeadline:'2027-04-05T13:00:00'}, {deadline:'/Date(1806901201000+0800)/'},
+    {localTimeDesc:'04月06日 13:00前'}, {hotelLocalStartTime:'2027-04-03T00:00:00+08:00'},
+  ].map(patch => refundableRoom(450,patch));
+  const titleOnly = refundableRoom(450);
+  delete titleOnly.cancelInfo.ladderDetailInfo;
+  const rooms = [standard,...bad,titleOnly,{...refundableRoom(450),bookingStatusInfo:{isBooking:false}}];
+  assert.equal(roomQuote({saleRoomMap:rooms},now).extra_info.free_cancel,null);
+  const valid = refundableRoom(502);
+  const quote = roomQuote({saleRoomMap:[...rooms,refundableRoom(702),valid]},now);
+  assert.equal(quote.price,446);
+  assert.equal(quote.extra_info.room,'标准双人间');
+  assert.equal(quote.extra_info.free_cancel.price,502);
+  assert.equal(quote.extra_info.free_cancel.room,'标准双床房');
+  assert.equal(quote.extra_info.free_cancel.meal,'2份早餐');
+  assert.equal(quote.extra_info.free_cancel.until,'2027-04-05T13:00:00+08:00');
+  assert.equal(roomQuote({saleRoomMap:[valid]},Date.parse('2027-04-05T05:00:00Z')).extra_info.free_cancel,null);
+});
+
+test('同价优先选期限较晚的套餐，跨年零点以酒店页面 23:59 为准', () => {
+  const midnight = refundableRoom(502,{hotelLocalDeadline:'2028-01-01T00:00:00-05:00',
+    deadline:'/Date(' + Date.parse('2028-01-01T05:00:00Z') + '-0500)/'},'12月31日 23:59前');
+  const data = {saleRoomMap:[refundableRoom(502),midnight]};
+  assert.equal(roomQuote(data,Date.parse('2027-01-01')).extra_info.free_cancel.until,'2027-12-31T23:59:00-05:00');
+  assert.equal(roomQuote(data,Date.parse('2028-01-01T04:59:00Z')).extra_info.free_cancel,null);
+});
+
 test('飞猪同名优先锁定编号，指定酒店缺失时不取第一家', () => {
   const other = {name:hotel.name,shId:'8',price:99};
   const wanted = {...other,shId:'7',price:439};
@@ -60,7 +104,7 @@ test('拒绝错误日期、重复平台和无效携程编号', () => {
   }
 });
 
-test('旧库只补飞猪渠道，双平台独立统计、报警和冷却，忽略删除和改期之前的请求', async t => {
+test('旧库只补飞猪渠道，双平台独立统计，仅免费取消价报警和冷却，忽略删除和改期之前的请求', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'trip-hotels-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   process.env.DATA_DIR = dir;
@@ -78,26 +122,44 @@ test('旧库只补飞猪渠道，双平台独立统计、报警和冷却，忽�
   assert.equal(legacy.channels[0].last_alert_price,299);
   const w = db.createHotelWatch(both);
   const sent = [];
-  const send = async payload => { sent.push(payload.title); return {status:'ok'}; };
+  const send = async payload => { sent.push(payload); return {status:'ok'}; };
   const settings = { notify_on_new_low:'true', notify_on_target:'true' };
   const run = (channel, lookup) => checkHotelChannel(w, channel, settings, { lookup, send });
   const price = price => async () => ({status:'ok',price,matched_name:hotel.name});
   const [a,b] = w.channels;
-  await Promise.all([run(a,price(439)),run(b,price(488))]);
+  const offer = (lowest, amount) => async () => ({...await price(lowest)(),extra_info:{
+    free_cancel:{ price:amount, until:'2099-04-05T13:00:00+08:00', room:'标准双床房', meal:'2份早餐' },
+  }});
+  await Promise.all([run(a,price(439)),run(b,price(410))]);
+  await run(a,price(399));
+  await run(b,offer(400,502));
+  assert.equal(sent.length,0);
+  await run(b,offer(420,499));
+  assert.equal(sent.length,1);
+  assert.match(sent[0].title,/携程.*免费取消 ¥499/);
+  assert.match(sent[0].body,/2099-04-05 13:00 前可免费取消（酒店当地时间 UTC\+08:00）/);
+  assert.match(sent[0].body,/标准双床房 · 2份早餐/);
+  assert.match(sent[0].body,/原最低 ¥502/);
+  assert.doesNotMatch(sent[0].body,/420|410|400/);
+  await run(b,price(390));
+  await run(b,offer(380,499));
+  assert.equal(sent.length,1);
+  await run(b,offer(390,480));
   assert.equal(sent.length,2);
-  assert.match(sent[0],/飞猪/);
-  assert.match(sent[1],/携程/);
-  await run(a,price(439));
-  await run(b,price(480));
-  assert.equal(sent.length,3);
-  assert.equal(db.getWatchHistoryStats('hotel',w.id,0,'ctrip').min_price,480);
-  assert.equal(db.getWatchHistoryStats('hotel',w.id,0,'flyai').min_price,439);
+  assert.equal(db.getWatchHistoryStats('hotel',w.id,0,'ctrip').min_price,380);
+  assert.equal(db.getWatchHistoryStats('hotel',w.id,0,'flyai').min_price,399);
   await run(b,async()=>{ throw Error('携程登录异常'); });
   const stats = db.getWatchHistoryStats('hotel',w.id,0,'ctrip');
   assert.equal(stats.latest.status,'error');
-  assert.equal(stats.latest_ok.price,480);
-  assert.equal(sent.length,3);
+  assert.equal(stats.latest_ok.price,390);
+  assert.equal(stats.free.min_price,480);
+  assert.deepEqual(stats.free.series.map(r=>r.price),[502,499,499,480]);
+  assert.equal(sent.length,2);
   assert.match(db.exportRecordsCsv(),/酒店,携程/);
+  assert.match(db.exportRecordsCsv(),/480,2099-04-05T13:00:00[+]08:00,标准双床房,2份早餐/);
+  const failed = await checkHotelChannel(w,b,settings,{lookup:offer(399,470),send:async()=>({status:'error'})});
+  assert.equal(failed.alerted,false);
+  assert.equal(db.listAlertLogs(1)[0].bark_status,'error');
   const edited = db.updateHotelWatch(w.id,{target_price:400});
   assert.equal(edited.channels[1].last_alert_price,480);
   db.updateHotelWatch(w.id,{channels:[trip]});
@@ -110,10 +172,22 @@ test('旧库只补飞猪渠道，双平台独立统计、报警和冷却，忽�
   assert.equal(db.getWatchHistoryStats('hotel',w.id,1,'ctrip').total_checks,0);
   const switched = db.updateHotelWatch(w.id,{channels:[fly,{...trip,hotel_id:'123'}],enabled:false});
   assert.deepEqual(switched.channels.map(c=>c.revision),[1,2]);
-  await run(switched.channels[1],price(99));
-  assert.equal(sent.length,3);
-  assert.equal(db.listRecords({watch_type:'hotel',watch_id:w.id}).length,6);
+  await run(switched.channels[1],offer(99,111));
+  assert.equal(sent.length,2);
+  assert.equal(db.listRecords({watch_type:'hotel',watch_id:w.id}).length,11);
+  assert.equal(db.getWatchHistoryStats('hotel',w.id,1,'ctrip').free.min_price,null);
   const result = await run(switched.channels[1],async()=>{db.deleteHotelWatch(w.id);return price(88)();});
   assert.equal(result.status,'skipped');
   assert.equal(db.listRecords({watch_type:'hotel',watch_id:w.id}).length,0);
+
+  const newLow = db.createHotelWatch({...both,target_price:0});
+  const check = lookup => checkHotelChannel(newLow,newLow.channels[1],settings,{lookup,send});
+  assert.equal((await check(price(99))).alerted,false);
+  assert.equal((await check(offer(120,502))).alerted,false);
+  assert.equal((await check(offer(110,501))).alerted,true);
+  assert.equal(db.listAlertLogs(1)[0].bark_status,'ok');
+  const target = db.createHotelWatch(both);
+  const hit = lookup => checkHotelChannel(target,target.channels[1],settings,{lookup,send});
+  assert.equal((await hit(offer(100,500))).alerted,true);
+  assert.equal((await hit(offer(80,500))).alerted,false);
 });
