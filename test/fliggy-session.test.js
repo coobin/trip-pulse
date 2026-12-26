@@ -20,16 +20,22 @@ test('淘宝二维码限发起页面，取消、超时和登出不泄漏或恢�
   const foreign='b'.repeat(48);
   let url = 'https://login.taobao.com/havanaone/login/login.htm';
   let expired = false;
+  let redirected = false;
   const ctx = {
     once(){},close:async()=>{},newPage:async()=>page,
     storageState:async()=>({cookies:[{domain:'.taobao.com',value:'private'},{domain:'.fliggy.com',value:'private'},
       {domain:'.ctrip.com',value:'wrong-domain'},{domain:'.nottaobao.com',value:'wrong-domain'}]}),
   };
   const page = {
-    setDefaultTimeout(){},context:()=>ctx,url:()=>url,goto:async()=>({ok:()=>true}),
+    setDefaultTimeout(){},context:()=>ctx,url:()=>url,goto:async target=>{
+      if (redirected) url=target;
+      return {ok:()=>true};
+    },
     locator:()=>({waitFor:async()=>{},screenshot:async()=>Buffer.from('QR'),
       innerText:async()=>expired?'二维码已过期':'手机扫码登录'}),
-    waitForTimeout:()=>new Promise(r=>setImmediate(r)),waitForURL:async()=>{},
+    waitForTimeout:()=>new Promise(r=>setImmediate(r)),waitForURL:async()=>{
+      if(redirected) throw Object.assign(Error('redirect'),{name:'TimeoutError'});
+    },
   };
   t.mock.method(chromium,'launch',async()=>({once(){},newContext:async()=>ctx}));
   const tick=()=>new Promise(r=>setImmediate(r));
@@ -70,4 +76,14 @@ test('淘宝二维码限发起页面，取消、超时和登出不泄漏或恢�
   assert.equal(await saveFliggySession(page,stale,true),false);
   assert.equal(fliggyStatus().state,'anonymous');
   assert.doesNotMatch(readFileSync(file,'utf8'),/private/);
+  url='https://login.taobao.com/havanaone/login/login.htm';
+  fliggyAction('start',token,stay);
+  await tick();
+  redirected=true;
+  url='https://pass.fliggy.com/add';
+  await tick();
+  assert.equal(poll().phase,'done');
+  assert.equal(url,fliggyUrl(stay));
+  assert.equal(fliggyStatus().state,'active');
+  fliggyAction('logout');
 });
