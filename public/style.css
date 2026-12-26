@@ -606,12 +606,12 @@ body {
 .ctrip-account,.ctrip-controls { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:14px 0; }
 .ctrip-account { padding:12px; background:var(--primary-soft); border-radius:10px; justify-content:space-between; font-size:14px; }
 .ctrip-account .muted { margin-top:4px; }
-#ctripModal { z-index:60; }
-#ctripModal .modal-card { max-width:440px; }
-#ctripModal .muted { line-height:1.6; font-size:12px; }
-#ctripMessage { margin-top:10px; }
-#ctripScan { margin:12px 0; text-align:center; }
-#ctripQR { padding:16px; background:white; border:1px solid var(--border); border-radius:10px; image-rendering:pixelated; max-width:100%; height:auto; }
+:is(#ctripModal,#fliggyModal) { z-index:60; }
+:is(#ctripModal,#fliggyModal) .modal-card { max-width:440px; }
+:is(#ctripModal,#fliggyModal) .muted { line-height:1.6; font-size:12px; }
+:is(#ctripMessage,#fliggyMessage) { margin-top:10px; }
+:is(#ctripScan,#fliggyScan) { margin:12px 0; text-align:center; }
+:is(#ctripQR,#fliggyQR) { padding:16px; background:white; border:1px solid var(--border); border-radius:10px; image-rendering:pixelated; max-width:100%; height:auto; }
 
 /* 同一酒店的两行报价沿右侧对齐，房型和税费口径跟随平台。 */
 #hotelModal .modal-card { min-width:0; max-width:680px }

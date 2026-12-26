@@ -49,6 +49,7 @@ import { hotelUrl, searchCtripHotels, queryCtripHotel } from './ctrip-hotel.js';
 import { validateStay } from './hotel-input.js';
 import { searchLegs, validateFlight } from './flights.js';
 import { accountAction, status as accountStatus } from './ctrip-session.js';
+import { fliggyAction, fliggyStatus } from './fliggy-session.js';
 import { ctripUrl, clearPreview } from './ctrip.js';
 import { searchGoogleFlights } from './serpapi.js';
 import { sendBark } from './bark.js';
@@ -166,23 +167,44 @@ app.get('/api/alerts', (req, res) => {
   res.json({ alerts: listAlertLogs(100) });
 });
 
-app.get('/api/ctrip/status', (req,res) => {
-  res.set('Cache-Control','no-store').json(accountStatus());
+function accountRoutes(provider, name, status, operate) {
+  app.get('/api/' + provider + '/status', (req,res) => {
+    res.set('Cache-Control','no-store');
+    try { res.json(status()); }
+    catch { res.status(500).json({error:name+'会话读取失败'}); }
+  });
+  app.post('/api/' + provider + '/session', (req,res) => {
+    res.set('Cache-Control','no-store');
+    if (!req.is('application/json') || !req.get('Origin') ||
+        !['http://','https://'].some(scheme => req.get('Origin') === scheme + req.get('host'))) {
+      return res.status(403).json({error:'请从本机看板操作'+name+'账号'});
+    }
+    const {action,token} = req.body || {};
+    try {
+      res.json(operate(action,token));
+    } catch (err) {
+      res.status(409).json({error:/^(携程|已有|无效|飞猪|淘宝|请先在酒店)/.test(err.message) ? err.message : name+'会话读写失败'});
+    }
+  });
+}
+
+accountRoutes('ctrip','携程',accountStatus,(action,token) => {
+  const result = accountAction(action,token);
+  if (action === 'logout') clearPreview();
+  return result;
 });
-app.post('/api/ctrip/session', (req,res) => {
-  res.set('Cache-Control','no-store');
-  if (!req.is('application/json') || !req.get('Origin') ||
-      !['http://','https://'].some(scheme => req.get('Origin') === scheme + req.get('host'))) {
-    return res.status(403).json({error:'请从本机看板操作携程账号'});
+accountRoutes('fliggy','飞猪',fliggyStatus,(action,token) => {
+  let stay;
+  if (action === 'start' || action === 'check') {
+    for (const w of listHotelWatches()) {
+      const channel = w.channels.find(c => c.source === 'flyai' && /^[1-9]\d{0,15}$/.test(c.hotel_id));
+      if (channel) {
+        stay = {hotel_id:channel.hotel_id, check_in:w.check_in, check_out:w.check_out};
+        break;
+      }
+    }
   }
-  const {action,token} = req.body || {};
-  try {
-    const result = accountAction(action,token);
-    if (action === 'logout') clearPreview();
-    res.json(result);
-  } catch (err) {
-    res.status(409).json({error:/^(携程|已有|无效)/.test(err.message) ? err.message : '携程会话读写失败'});
-  }
+  return fliggyAction(action,token,stay);
 });
 
 // 浏览器查价可能超过代理的单次请求超时。只在内存里短暂保留预览，巡检不读这里。
