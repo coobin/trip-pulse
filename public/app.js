@@ -269,7 +269,7 @@ function renderRecords() {
   for (const r of rows) {
     const watchKey = `${r.watch_type}:${r.watch_id}:${r.source}:${r.revision}`;
     let free;
-    if (r.watch_type === 'hotel' && r.source === 'ctrip') {
+    if (r.watch_type === 'hotel') {
       try { free = JSON.parse(r.extra_info)?.free_cancel; } catch { /* 旧记录无取消信息 */ }
     }
     const sig = `${r.price ?? ''}|${r.matched_name || ''}|${r.seats_left ?? ''}|${r.status || ''}|${r.error_msg || ''}|${JSON.stringify(free)}`;

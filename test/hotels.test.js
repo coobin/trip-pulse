@@ -185,6 +185,15 @@ test('旧库只补飞猪渠道，双平台独立统计，仅免费取消价报�
   assert.equal((await check(price(99))).alerted,false);
   assert.equal((await check(offer(120,502))).alerted,false);
   assert.equal((await check(offer(110,501))).alerted,true);
+  const flyCheck = lookup => checkHotelChannel(newLow,newLow.channels[0],settings,{lookup,send});
+  assert.equal((await flyCheck(price(50))).alerted,false);
+  assert.equal((await flyCheck(offer(120,560))).alerted,false);
+  assert.equal((await flyCheck(offer(118,555))).alerted,true);
+  assert.match(sent.at(-1).title,/飞猪.*免费取消 ¥555/);
+  assert.match(sent.at(-1).body,/原最低 ¥560/);
+  assert.equal(db.getWatchHistoryStats('hotel',newLow.id,0,'flyai').free.min_price,555);
+  assert.equal(db.getWatchHistoryStats('hotel',newLow.id,0,'ctrip').free.min_price,501);
+  assert.match(db.exportRecordsCsv(),/555,2099-04-05T13:00:00[+]08:00,标准双床房/);
   assert.equal(db.listAlertLogs(1)[0].bark_status,'ok');
   const target = db.createHotelWatch(both);
   const hit = lookup => checkHotelChannel(target,target.channels[1],settings,{lookup,send});

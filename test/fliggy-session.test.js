@@ -79,6 +79,15 @@ test('淘宝二维码限发起页面，取消、超时和登出不泄漏或恢�
   url='https://login.taobao.com/havanaone/login/login.htm';
   fliggyAction('start',token,stay);
   await tick();
+  url='https://passport.taobao.com/verify';
+  await tick();
+  assert.equal(poll().phase,'error');
+  assert.match(poll().message,/额外身份验证/);
+  assert.equal(fliggyStatus().state,'anonymous');
+  fliggyAction('cancel',token);
+  url='https://login.taobao.com/havanaone/login/login.htm';
+  fliggyAction('start',token,stay);
+  await tick();
   redirected=true;
   url='https://pass.fliggy.com/add';
   await tick();

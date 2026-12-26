@@ -173,7 +173,7 @@ export async function checkHotelChannel(watch, channel, settings, {
   if (result.status !== 'ok' || result.price == null) {
     return { ...summary, status: result.status, error: result.error_msg };
   }
-  const free = source === 'ctrip' ? result.extra_info?.free_cancel : null;
+  const free = result.extra_info?.free_cancel;
   const quote = { ...summary, status: 'ok', price: result.price, alerted: false };
   if (!Number.isFinite(free?.price) || free.price <= 0 || !(Date.parse(free.until) > Date.now())) return quote;
   quote.free_cancel = free;
@@ -200,7 +200,7 @@ export async function checkHotelChannel(watch, channel, settings, {
     const title = `🏨 ${platform(source)} · ${watch.name} 免费取消 ¥${price}/晚`;
     const body = [
       `${until.slice(0, 16).replace('T', ' ')} 前可免费取消（酒店当地时间 UTC${until.slice(19)}）`,
-      [free.room, free.meal, free.price_type].filter(Boolean).join(' · '),
+      [free.room, free.meal, free.price_type, free.seller].filter(Boolean).join(' · '),
       `入住：${watch.check_in} → ${watch.check_out}${watch.area_tag ? ` (${watch.area_tag})` : ''}`,
       `匹配房源：${result.matched_name} ¥${price}/晚${diffStr}`,
       `触发原因：${reasons.join('、')}`,

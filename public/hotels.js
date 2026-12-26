@@ -9,16 +9,15 @@ function hotelDeadline(until) {
 }
 
 function hotelRateDetail(rate) {
-  return [rate.room, rate.meal, rate.price_type].filter(Boolean).join(' · ');
+  return [rate.room, rate.meal, rate.price_type, rate.seller].filter(Boolean).join(' · ');
 }
 
 function freeRate(source, free, target = 0) {
-  if (source !== 'ctrip') return '<div class="muted">取消政策未核实，仅展示起价，不推送</div>';
   if (!free || !(Date.parse(free.until) > Date.now())) {
     return '<div class="muted">暂无可确认免费取消期限的报价，不推送</div>';
   }
   return `<div class="free-rate">
-    <div class="rate-line"><strong>免费取消最低价</strong>
+    <div class="rate-line"><strong>${source === 'flyai' ? '已核实免费取消价' : '免费取消最低价'}</strong>
       ${target > 0 && free.price <= target ? '<span class="tag good">已达标</span>' : ''}
       <span class="rate-price num">${fmtPrice(free.price)}<small> / 晚</small></span>
     </div>
@@ -27,6 +26,22 @@ function freeRate(source, free, target = 0) {
       <span>酒店当地时间 UTC${esc(free.until.slice(19))}</span>
     </div>
   </div>`;
+}
+
+function roomDetails({ rooms, detail_note }) {
+  const note = detail_note ? `<div class="muted">${esc(detail_note)}</div>` : '';
+  if (!rooms?.length) return note;
+  return note + `<details><summary>查看 ${rooms.length} 个房型的含税均价</summary>
+    ${rooms.map(room => {
+      const free = room.free_cancel;
+      return `<div class="room-quote"><strong>${esc(room.room)}</strong>
+        <div>起价 ${fmtPrice(room.price)}/晚 · ${esc(room.cancellation || '退改待核实')}</div>
+        ${Date.parse(free?.until) > Date.now() ?
+          `<div>免费取消 ${fmtPrice(free.price)}/晚 · ${esc([free.meal,free.seller].filter(Boolean).join(' · '))}</div>
+          <div>${esc(hotelDeadline(free.until))}</div>` : '<div class="muted">暂无已核实的免费取消价</div>'}
+      </div>`;
+    }).join('')}
+  </details>`;
 }
 
 function renderHotelCard(h) {
@@ -46,12 +61,12 @@ function renderHotelCard(h) {
       <div class="rate-line">
         <strong>${hotelPlatforms[c.source]}</strong>
         ${lead ? `<span class="tag">起价低 ${fmtPrice(spread)}</span>` : ''}
-        <span class="rate-price num"><small>最低价 </small>${fresh ? fmtPrice(s.latest_price) : '—'}<small> / 晚</small></span>
+        <span class="rate-price num"><small>${c.source === 'flyai' ? 'FlyAI 起价' : '最低价'} </small>${fresh ? fmtPrice(s.latest_price) : '—'}<small> / 晚</small></span>
       </div>
       <div class="muted">${esc(fresh ? s.latest_matched_name : c.hotel_name)} ${hotelLink(link, '查看房型')}</div>
       ${!fresh ? `<div class="rate-error">${esc(error)}${s.latest_price != null ? ' · 上次 ' + fmtPrice(s.latest_price) : ''}</div>` :
         detail ? `<div class="muted">${esc(detail)}</div>` : ''}
-      ${fresh ? freeRate(c.source, s.extra.free_cancel, h.target_price) : ''}
+      ${fresh ? freeRate(c.source, s.extra.free_cancel, h.target_price) + roomDetails(s.extra) : ''}
       <div class="rate-line muted"><span>历史最低 ${fmtPrice(s.min_price)} · ${s.total_checks} 次</span>
         <span>${esc(s.latest_checked_at?.slice(5,16) || '')}</span></div>
       ${s.free?.series.length ? `<details><summary>免费取消价走势 · 历史最低 ${fmtPrice(s.free.min_price)}</summary>${renderSvgChart(s.free.series, h.target_price)}</details>` : ''}
@@ -67,7 +82,7 @@ function renderHotelCard(h) {
     <div>${rows}</div>
     ${h.channels.length > 1 ? '<span class="muted">各平台起价的房型、早餐和税费可能不同。</span>' : ''}
     <div class="card-foot">
-      <span class="muted">${h.channels.some(c => c.source === 'ctrip') ? '免费取消 · ' + (h.target_price > 0 ? '目标 ' + fmtPrice(h.target_price) + ' / 晚' : '仅新低') : '仅展示起价'}</span>
+      <span class="muted">免费取消 · ${h.target_price > 0 ? '目标 ' + fmtPrice(h.target_price) + ' / 晚' : '仅新低'}</span>
       <div class="card-actions">
         <button class="btn btn-sm btn-ghost" data-run-type="hotel" data-run-id="${h.id}">查一次</button>
         <button class="btn btn-sm btn-ghost" data-edit-hotel="${h.id}">编辑</button>
@@ -103,7 +118,8 @@ const hotelPicker = (() => {
             !current && source === 'ctrip' ? '选后查价' : '暂无报价'}</span>
           ${current ? '' : `<button type="button" class="btn btn-sm btn-outline" data-source="${source}" data-pick="${i}">选这家</button>`}
         </div>`).join('')}
-        ${current?.price && !row.quoting ? freeRate(source, current.free_cancel) : ''}
+        ${row.quoting ? '<div class="muted">正在核对房型和免费取消时间…</div>' : ''}
+        ${current?.price && !row.quoting ? freeRate(source, current.free_cancel) + roomDetails(current) : ''}
       </section>`;
     }).join('') || '<div class="rate-error">请至少选择一个平台</div>';
   }
@@ -116,7 +132,7 @@ const hotelPicker = (() => {
       form().elements[s].checked = !item || Boolean(c);
       if (c) rows[s] = { picked: { hotel_id: c.hotel_id, name: c.hotel_name,
         price: c.stats.latest_status === 'ok' ? c.stats.latest_price : null,
-        free_cancel: c.stats.extra.free_cancel,
+        free_cancel: c.stats.extra.free_cancel, rooms: c.stats.extra.rooms, detail_note: c.stats.extra.detail_note,
         detailUrl: c.ctrip_url || c.stats.latest_booking_url } };
     }
     draw();
@@ -146,7 +162,10 @@ const hotelPicker = (() => {
       }
       if (!live()) return;
       if (hotel_id) {
-        row.picked.price = data.quote.price;
+        if (source === 'ctrip') row.picked.price = data.quote.price;
+        if (data.quote.booking_url) row.picked.detailUrl = data.quote.booking_url;
+        row.picked.rooms = data.quote.extra_info?.rooms;
+        row.picked.detail_note = data.quote.extra_info?.detail_note;
         row.picked.free_cancel = data.quote.extra_info?.free_cancel;
         if (data.quote.matched_name) row.picked.name = data.quote.matched_name;
         row.error = data.quote.error_msg;
@@ -182,7 +201,7 @@ const hotelPicker = (() => {
     const row = rows[source];
     row.picked = { ...row.items[Number(pick)] };
     if (!form().name.value.trim()) form().name.value = row.picked.name;
-    if (source === 'ctrip') {
+    if (source === 'ctrip' || /^[1-9]\d{0,15}$/.test(row.picked.hotel_id)) {
       row.quoting = true;
       preview(source, row, row.picked.hotel_id);
     }

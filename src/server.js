@@ -49,7 +49,8 @@ import { hotelUrl, searchCtripHotels, queryCtripHotel } from './ctrip-hotel.js';
 import { validateStay } from './hotel-input.js';
 import { searchLegs, validateFlight } from './flights.js';
 import { accountAction, status as accountStatus } from './ctrip-session.js';
-import { fliggyAction, fliggyStatus } from './fliggy-session.js';
+import { queryFliggyDetails } from './fliggy-hotel.js';
+import { fliggyAction, fliggyStatus, fliggyUrl } from './fliggy-session.js';
 import { ctripUrl, clearPreview } from './ctrip.js';
 import { searchGoogleFlights } from './serpapi.js';
 import { sendBark } from './bark.js';
@@ -305,7 +306,7 @@ app.post('/api/hotels/preview', async (req, res) => {
   try {
     validateStay(stay);
     if (!['ctrip','flyai'].includes(source)) throw Error('不支持该平台');
-    if (hotel_id) hotelUrl(stay);
+    if (hotel_id) (source === 'ctrip' ? hotelUrl : fliggyUrl)(stay);
   } catch (err) { return res.status(400).json({ error: err.message }); }
   const run = async () => {
     if (source === 'ctrip') {
@@ -313,6 +314,7 @@ app.post('/api/hotels/preview', async (req, res) => {
       const items = await searchCtripHotels(String(keywords || '').trim());
       return { items: items.map(it => ({ ...it, detailUrl: hotelUrl({ ...stay, hotel_id: it.hotel_id }) })) };
     }
+    if (hotel_id) return { quote: { booking_url: fliggyUrl(stay), extra_info: await queryFliggyDetails(stay) } };
     try {
       const items = await searchHotelsRaw({ dest_name, keywords, check_in, check_out });
       return { items: items.slice(0, 10).map(it => ({ ...it, hotel_id: it.shId })) };

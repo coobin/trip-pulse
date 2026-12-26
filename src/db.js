@@ -435,7 +435,7 @@ export function getWatchHistoryStats(watchType, watchId, revision = 0, source = 
 
   // 历史起价和免费取消价各自统计。没有符合条件套餐的轮次不参与免费取消价比较。
   let free = null;
-  if (watchType === 'hotel' && source === 'ctrip') {
+  if (watchType === 'hotel' && source) {
     const rows = db.prepare(`
       SELECT checked_at, json_extract(extra_info, '$.free_cancel.price') AS price,
         MIN(json_extract(extra_info, '$.free_cancel.price')) OVER () AS minimum
@@ -511,11 +511,11 @@ export function exportRecordsCsv() {
     const s = v === null || v === undefined ? '' : String(v);
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  headers.push('免费取消价(CNY/晚)', '免费取消截止时间(酒店当地时间含时区)', '免费取消房型', '免费取消餐食');
+  headers.push('免费取消价(CNY/晚)', '免费取消截止时间(酒店当地时间含时区)', '免费取消房型', '免费取消餐食', '免费取消卖家');
   const lines = [headers.join(',')];
   for (const r of rows) {
     let free;
-    if (r.watch_type === 'hotel' && r.source === 'ctrip') {
+    if (r.watch_type === 'hotel') {
       try { free = JSON.parse(r.extra_info)?.free_cancel; } catch { /* 旧记录没有套餐信息 */ }
     }
     lines.push([
@@ -530,7 +530,7 @@ export function exportRecordsCsv() {
       r.status,
       r.error_msg,
       r.booking_url,
-      free?.price, free?.until, free?.room, free?.meal,
+      free?.price, free?.until, free?.room, free?.meal, free?.seller,
     ].map(esc).join(','));
   }
   return '\uFEFF' + lines.join('\r\n');

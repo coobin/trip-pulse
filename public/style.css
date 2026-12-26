@@ -643,6 +643,8 @@ body {
 .rate-error { color:var(--danger); margin-top:5px }
 .rate-price { font-size:21px; font-weight:700; margin-left:auto }
 .rate-price small { font-size:12px; font-weight:400 }
+.room-quote { padding:7px 0; border-bottom:1px solid var(--border); font-size:12px; overflow-wrap:anywhere }
+.hotel-options summary { cursor:pointer; color:var(--primary); font-size:12px }
 .hotel-rate details { margin-top:5px }
 .hotel-rate .rate-line { gap:5px }
 .free-rate { background:var(--primary-soft); color:var(--primary-hover); padding:8px 10px; margin:8px 0; border-radius:8px; font-size:13px }

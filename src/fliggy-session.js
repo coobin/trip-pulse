@@ -88,6 +88,9 @@ async function verifyRedirect(page, stay) {
   const text = await page.locator('body').innerText({timeout:3000}).catch(() => '');
   checkVerification(text);
   const url = new URL(page.url());
+  if (url.origin === 'https://passport.taobao.com' && !/身份校验流程已经结束/.test(text)) {
+    throw Error('淘宝要求额外身份验证。扫码窗口无法完成短信验证，请勿在此输入验证码');
+  }
   if (officialHotelSite(url) && /退出登录|安全退出|退出账号/.test(text)) return;
   const response = await page.goto(fliggyUrl(stay),{waitUntil:'commit',timeout:45000});
   if (!response?.ok()) throw Error('飞猪未能重新打开酒店详情页');

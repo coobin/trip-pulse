@@ -124,7 +124,7 @@ function accountDialog(provider, name, app) {
           scan.classList.add('hidden');
           qr.removeAttribute('src');
           message.textContent =
-            data.phase === 'confirm' ? '已扫码，请在手机上确认。' : (fliggy ? '手机已确认，正在核验飞猪酒店页。请保持窗口打开，直到显示「登录状态已保存」。' : '正在验证携程登录状态…');
+            data.phase === 'confirm' ? '已扫码，请在手机上确认。' : (fliggy ? '正在核验飞猪酒店页。请保持窗口打开，直到显示「登录状态已保存」。' : '正在验证携程登录状态…');
         }
         timer = setTimeout(() => step(true), data.phase === 'loading' ? 800 : 1800);
       } catch (err) {

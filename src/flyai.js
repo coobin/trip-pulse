@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { queryFliggyDetails } from './fliggy-hotel.js';
+import { fliggyUrl } from './fliggy-session.js';
 
 const LOCAL_FLYAI_BIN = path.join(process.cwd(), 'node_modules', '.bin', 'flyai');
 
@@ -337,7 +339,13 @@ export async function queryHotelWatch(watch, channel) {
     check_out: watch.check_out,
   });
 
-  return matchFlyaiHotel(items, channel);
+  const result = matchFlyaiHotel(items, channel);
+  if (result.status === 'ok' && /^[1-9]\d{0,15}$/.test(channel.hotel_id)) {
+    const stay = { ...watch, hotel_id: channel.hotel_id };
+    result.booking_url = fliggyUrl(stay);
+    Object.assign(result.extra_info, await queryFliggyDetails(stay));
+  }
+  return result;
 }
 
 export function matchFlyaiHotel(items, channel) {
